@@ -221,7 +221,7 @@ function llmProxy(env) {
         const chain = providerChain(env)
         res.setHeader('content-type', 'application/json')
 
-        if (req.url === '/status' || req.url?.startsWith('/status?')) {
+        if (req.url === '/' || req.url === '' || req.url === '/status' || req.url?.startsWith('/status?') || req.url?.startsWith('/?')) {
           return res.end(JSON.stringify({
             ready: chain.length > 0,
             provider: chain[0]?.provider || null,

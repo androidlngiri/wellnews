@@ -25,7 +25,7 @@ export function cleanText(text) {
 export async function llmStatus(force = false) {
   if (cachedStatus && !force) return cachedStatus
   try {
-    const res = await fetch('/api/llm/status')
+    const res = await fetch('/api/llm')
     if (!res.ok) throw new Error('status unavailable')
     cachedStatus = await res.json()
   } catch {
