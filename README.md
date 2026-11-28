@@ -139,6 +139,40 @@ npm run preview
 
 उत्पादनमा RSS proxy का लागि सानो server function चाहिन्छ (`/api/rss`) — Vercel/Netlify function वा Express route। `news.js` ले proxy नभए सार्वजनिक CORS proxy मा fallback गर्छ, तर त्यो भरपर्दो हुँदैन।
 
+## Production Deployment (सबैलाई access)
+
+### चरण १: Supabase सेटअप
+1. https://supabase.com मा खाता बनाउनुहोस्
+2. नयाँ प्रोजेक्ट बनाउनुहोस्
+3. SQL Editor मा `supabase/schema.sql` चलाउनुहोस्
+4. Project Settings → API मा URL र anon key कपी गर्नुहोस्
+5. `.env` मा `VITE_SUPABASE_URL` र `VITE_SUPABASE_ANON_KEY` हाल्नुहोस्
+
+### चरण २: GitHub Push
+```powershell
+git init
+git add .
+git commit -m "WellNews production"
+git remote add origin https://github.com/YOUR_USERNAME/wellnews.git
+git push -u origin main
+```
+
+### चरण ३: Vercel Deploy
+1. https://vercel.com मा खाता बनाउनुहोस्
+2. GitHub repo import गर्नुहोस्
+3. Environment Variables मा सबै `.env` values हाल्नुहोस्
+4. Deploy थिच्नुहोस्
+5. साइट लाइभ हुन्छ: `https://wellnews.vercel.app`
+
+### चरण ४: Admin बनाउने
+1. Supabase → Authentication → Users → Add User
+2. SQL Editor मा: `update profiles set role = 'admin' where email = 'your@email.com';`
+3. अब तपाईं admin हुनुहुन्छ
+
+### चरण ५: Domain (वैकल्पिक)
+- `wellnews.com.np` खरिद गर्नुहोस्
+- Vercel मा custom domain add गर्नुहोस्
+
 ## अर्को कदम (सुझाव)
 
 - ✅ अटो-पाइलट पूरा (स्वतः पाइपलाइन)
