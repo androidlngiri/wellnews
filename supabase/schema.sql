@@ -1,0 +1,172 @@
+-- WellNews — Supabase Schema
+-- Run this in Supabase SQL Editor
+
+-- Enable UUID extension
+create extension if not exists "uuid-ossp";
+
+-- Departments
+create table if not exists departments (
+  id text primary key,
+  name text not null,
+  color text not null default '#7d8ea1',
+  head text,
+  mission text,
+  created_at timestamptz default now()
+);
+
+-- Agents
+create table if not exists agents (
+  id text primary key,
+  name text not null,
+  role text not null,
+  dept text references departments(id),
+  model text,
+  salary integer default 0,
+  autonomy integer default 1,
+  tools text[] default '{}',
+  kpi text,
+  charter text,
+  created_at timestamptz default now()
+);
+
+-- Stories
+create table if not exists stories (
+  id text primary key default ('s' || substr(md5(random()::text), 1, 8)),
+  title text not null,
+  beat text not null default 'समाज',
+  agent_id text references agents(id),
+  stage integer not null default 0,
+  priority integer default 2,
+  words integer default 0,
+  minutes integer default 0,
+  source text,
+  url text,
+  description text,
+  body text,
+  created_at timestamptz default now(),
+  updated_at timestamptz default now()
+);
+
+-- Activity Feed
+create table if not exists activity_feed (
+  id uuid primary key default uuid_generate_v4(),
+  agent_id text references agents(id),
+  text text not null,
+  tag text,
+  created_at timestamptz default now()
+);
+
+-- Board Meetings
+create table if not exists board_meetings (
+  id text primary key,
+  meeting_date date not null,
+  meeting_type text,
+  title text not null,
+  decisions text[] default '{}',
+  created_at timestamptz default now()
+);
+
+-- Breaking News
+create table if not exists breaking_news (
+  id uuid primary key default uuid_generate_v4(),
+  text text not null,
+  created_at timestamptz default now()
+);
+
+-- Desks
+create table if not exists desks (
+  id text primary key,
+  name text not null,
+  head text,
+  color text,
+  done integer default 0,
+  target integer default 100,
+  top_story text,
+  updated_at timestamptz default now()
+);
+
+-- Revenue Sources
+create table if not exists revenue_sources (
+  id uuid primary key default uuid_generate_v4(),
+  name text not null,
+  pct integer default 0,
+  created_at timestamptz default now()
+);
+
+-- Profiles (for auth)
+create table if not exists profiles (
+  id uuid primary key references auth.users(id) on delete cascade,
+  email text,
+  role text default 'viewer',
+  created_at timestamptz default now()
+);
+
+-- Auto-create profile on signup
+create or replace function public.handle_new_user()
+returns trigger as $$
+begin
+  insert into public.profiles (id, email, role)
+  values (new.id, new.email, 'viewer');
+  return new;
+end;
+$$ language plpgsql security definer;
+
+drop trigger if exists on_auth_user_created on auth.users;
+create trigger on_auth_user_created
+  after insert on auth.users
+  for each row execute function public.handle_new_user();
+
+-- RLS Policies
+alter table departments enable row level security;
+alter table agents enable row level security;
+alter table stories enable row level security;
+alter table activity_feed enable row level security;
+alter table board_meetings enable row level security;
+alter table breaking_news enable row level security;
+alter table desks enable row level security;
+alter table revenue_sources enable row level security;
+alter table profiles enable row level security;
+
+-- Public read access for published content
+create policy "Public read departments" on departments for select using (true);
+create policy "Public read agents" on agents for select using (true);
+create policy "Public read published stories" on stories for select using (stage = 5);
+create policy "Public read activity_feed" on activity_feed for select using (true);
+create policy "Public read board_meetings" on board_meetings for select using (true);
+create policy "Public read breaking_news" on breaking_news for select using (true);
+create policy "Public read desks" on desks for select using (true);
+create policy "Public read revenue_sources" on revenue_sources for select using (true);
+
+-- Admin full access (role = 'admin')
+create policy "Admin full stories" on stories for all using (
+  exists (select 1 from profiles where id = auth.uid() and role = 'admin')
+);
+create policy "Admin full activity_feed" on activity_feed for all using (
+  exists (select 1 from profiles where id = auth.uid() and role = 'admin')
+);
+create policy "Admin full board_meetings" on board_meetings for all using (
+  exists (select 1 from profiles where id = auth.uid() and role = 'admin')
+);
+create policy "Admin full breaking_news" on breaking_news for all using (
+  exists (select 1 from profiles where id = auth.uid() and role = 'admin')
+);
+create policy "Admin full desks" on desks for all using (
+  exists (select 1 from profiles where id = auth.uid() and role = 'admin')
+);
+create policy "Admin full revenue_sources" on revenue_sources for all using (
+  exists (select 1 from profiles where id = auth.uid() and role = 'admin')
+);
+create policy "Admin full agents" on agents for all using (
+  exists (select 1 from profiles where id = auth.uid() and role = 'admin')
+);
+create policy "Admin full departments" on departments for all using (
+  exists (select 1 from profiles where id = auth.uid() and role = 'admin')
+);
+create policy "Users read own profile" on profiles for select using (auth.uid() = id);
+create policy "Users update own profile" on profiles for update using (auth.uid() = id);
+
+-- Indexes
+create index if not exists idx_stories_stage on stories(stage);
+create index if not exists idx_stories_beat on stories(beat);
+create index if not exists idx_activity_feed_created on activity_feed(created_at desc);
+create index if not exists idx_breaking_news_created on breaking_news(created_at desc);
