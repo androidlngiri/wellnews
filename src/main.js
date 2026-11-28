@@ -39,6 +39,10 @@ async function boot() {
     const main = document.querySelector('main') || document.getElementById('view')
     if (sidebar) sidebar.style.display = 'none'
     if (topbar) topbar.style.display = 'none'
+    // Fix body grid: remove sidebar column
+    document.body.style.gridTemplateColumns = '1fr'
+    document.body.style.height = 'auto'
+    document.body.style.overflow = 'visible'
     if (main) {
       main.style.width = '100%'
       main.style.marginLeft = '0'
