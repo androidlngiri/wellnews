@@ -23,6 +23,23 @@ function excerpt(s, n = 200) {
   return `${s.t} — ${s.b} डेस्कबाट प्रकाशित समाचार।`
 }
 
+const NEPALI_DIGITS = '०१२३४५६७८९'
+function toNepaliDigits(n) {
+  return String(n).split('').map(d => NEPALI_DIGITS[+d] || d).join('')
+}
+
+const NEPALI_WEEKDAYS = ['आइतबार', 'सोमबार', 'मङ्गलबार', 'बुधबार', 'बिहिबार', 'शुक्रबार', 'शनिबार']
+const NEPALI_MONTHS = ['जनवरी', 'फेब्रुअरी', 'मार्च', 'अप्रिल', 'मे', 'जुन', 'जुलाई', 'अगस्ट', 'सेप्टेम्बर', 'अक्टोबर', 'नोभेम्बर', 'डिसेम्बर']
+
+function nepaliDateStr(date) {
+  const d = date || new Date()
+  const wd = NEPALI_WEEKDAYS[d.getDay()]
+  const day = toNepaliDigits(d.getDate())
+  const month = NEPALI_MONTHS[d.getMonth()]
+  const year = toNepaliDigits(d.getFullYear())
+  return `${wd}, ${day} ${month} ${year}`
+}
+
 export function renderPublicSite() {
   const stories = publishedStories()
   const beats = [...new Set(stories.map(s => s.b))]
@@ -34,7 +51,7 @@ export function renderPublicSite() {
         <div class="pubsite-mast-inner">
           <div class="pubsite-logo">WellNews</div>
           <div class="pubsite-tagline">नेपाली समाचार एजेन्सी · काठमाडौं</div>
-          <div class="pubsite-date">${new Date().toLocaleDateString('ne-NP', { weekday:'long', year:'numeric', month:'long', day:'numeric' })}</div>
+          <div class="pubsite-date">${nepaliDateStr()}</div>
         </div>
         <nav class="pubsite-nav">
           <a href="#" data-beat="all" class="on">सबै</a>
@@ -45,9 +62,45 @@ export function renderPublicSite() {
       <!-- Main content -->
       <main class="pubsite-main">
         ${stories.length === 0 ? `
-          <div class="pubsite-empty">
-            <h2>अहिलेसम्म कुनै समाचार प्रकाशित भएको छैन</h2>
-            <p>अटो-पाइलट चलाएर समाचार उत्पन्न गर्नुहोस्।</p>
+          <div class="pubsite-welcome">
+            <div class="pubsite-welcome-hero">
+              <h1>स्वागत छ WellNews मा</h1>
+              <p class="pubsite-welcome-sub">नेपालको नयाँ पुस्ताको समाचार एजेन्सी — तथ्यमा आधारित, स्वतन्त्र र निष्पक्ष</p>
+            </div>
+
+            <div class="pubsite-welcome-grid">
+              <div class="pubsite-welcome-card">
+                <div class="pubsite-welcome-icon">📰</div>
+                <h3>समाचार</h3>
+                <p>राजनीति, अर्थतन्त्र, खेलकुद, प्रविधि, समाज — सबै बिटका ताजा समाचारहरू</p>
+              </div>
+              <div class="pubsite-welcome-card">
+                <div class="pubsite-welcome-icon">🔍</div>
+                <h3>फ्याक्ट-चेक</h3>
+                <p>प्रत्येक दाबी स्वतन्त्र रूपमा प्रमाणित गरिन्छ</p>
+              </div>
+              <div class="pubsite-welcome-card">
+                <div class="pubsite-welcome-icon">📧</div>
+                <h3>न्यूजलेटर</h3>
+                <p>दैनिक ब्रिफिङ इमेलमा पाउनुहोस्</p>
+              </div>
+            </div>
+
+            <div class="pubsite-welcome-cta">
+              <h2>पहिलो समाचार आउँदैछ...</h2>
+              <p>हाम्रो टोलीले समाचार तयार गर्दैछ। अपडेटका लागि सब्स्क्राइब गर्नुहोस्।</p>
+              <div class="pubsite-subscribe">
+                <input type="email" placeholder="तपाईंको इमेल" id="pubEmail" />
+                <button class="pubsite-sub-btn" id="pubSubBtn">सब्स्क्राइब</button>
+              </div>
+              <div class="pubsite-sub-msg" id="pubSubMsg"></div>
+            </div>
+
+            <div class="pubsite-welcome-links">
+              <a href="/api/rss?url=https://onlinekhabar.com/rss" target="_blank">📡 RSS फिड</a>
+              <a href="https://twitter.com" target="_blank">𝕏 Twitter</a>
+              <a href="https://facebook.com" target="_blank">f Facebook</a>
+            </div>
           </div>
         ` : `
           <!-- Lead story -->
@@ -96,7 +149,7 @@ export function renderPublicSite() {
           </div>
         </div>
         <div class="pubsite-copyright">
-          © ${new Date().getFullYear()} WellNews · सबै अधिकार सुरक्षित
+          © ${toNepaliDigits(new Date().getFullYear())} WellNews · सबै अधिकार सुरक्षित
         </div>
       </footer>
     </div>
@@ -104,6 +157,21 @@ export function renderPublicSite() {
 }
 
 export function mountPublicSite() {
+  // Subscribe button
+  const subBtn = document.getElementById('pubSubBtn')
+  if (subBtn) {
+    subBtn.addEventListener('click', () => {
+      const email = document.getElementById('pubEmail')?.value?.trim()
+      const msg = document.getElementById('pubSubMsg')
+      if (!email || !email.includes('@')) {
+        if (msg) { msg.textContent = 'कृपया मान्य इमेल हाल्नुहोस्'; msg.style.color = '#e0384a' }
+        return
+      }
+      if (msg) { msg.textContent = '✓ सब्स्क्राइब भयो! धन्यवाद।'; msg.style.color = '#4fbf7b' }
+      localStorage.setItem('wn:subscriber', email)
+    })
+  }
+
   // Beat filter
   document.querySelectorAll('.pubsite-nav a').forEach(a => {
     a.addEventListener('click', (e) => {
