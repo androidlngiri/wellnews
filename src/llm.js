@@ -106,8 +106,8 @@ export async function translateToNepali(text) {
       body: JSON.stringify({
         system: 'तपाईं नेपाली समाचार शीर्षक अनुवादक हुनुहुन्छ। दिइएको अंग्रेजी समाचार शीर्षकलाई स्वाभाविक, संक्षिप्त र पत्रकारिता-योग्य नेपाली (देवनागरी) मा अनुवाद गर्नुहोस्। शाब्दिक अनुवाद नगर्नुहोस् — नेपाली पाठकले पढ्दा स्वाभाविक लाग्ने गरी लेख्नुहोस्। केवल अनुवादित शीर्षक मात्र फिर्ता गर्नुहोस्।',
         prompt: text,
-      temperature: 0.3,
-      maxTokens: 100
+        temperature: 0.3,
+        maxTokens: 1500
       })
     })
     const data = await res.json().catch(() => ({}))

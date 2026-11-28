@@ -30,7 +30,7 @@ function providerChain(env) {
 
 async function callLLM(cfg, system, prompt, temperature, maxTokens) {
   const temp = (typeof temperature === 'number') ? temperature : 0.75
-  const maxTok = (typeof maxTokens === 'number') ? maxTokens : 1600
+  const maxTok = (typeof maxTokens === 'number') ? maxTokens : 3000
   const model = cfg.model
   const signal = AbortSignal.timeout(30000)
 
