@@ -33,21 +33,8 @@ async function boot() {
   } else {
     // Public site — replace entire body content
     const root = document.getElementById('app') || document.body
-    // Hide admin layout
-    const sidebar = document.querySelector('.rail')
-    const topbar = document.querySelector('.top')
     const main = document.querySelector('main') || document.getElementById('view')
-    if (sidebar) sidebar.style.display = 'none'
-    if (topbar) topbar.style.display = 'none'
-    // Fix body grid: remove sidebar column
-    document.body.style.gridTemplateColumns = '1fr'
-    document.body.style.height = 'auto'
-    document.body.style.overflow = 'visible'
     if (main) {
-      main.style.width = '100%'
-      main.style.marginLeft = '0'
-      main.style.height = 'auto'
-      main.style.overflow = 'visible'
       main.innerHTML = renderPublicSite()
       mountPublicSite()
     } else {
