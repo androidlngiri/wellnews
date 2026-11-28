@@ -618,11 +618,13 @@ function startLiveFeed() {
 
 /* ---------- clock & date ---------- */
 function updateClock() {
+  const el = document.getElementById('clock')
+  if (!el) return
   const now = new Date()
   const hh = String(now.getHours()).padStart(2,'0')
   const mm = String(now.getMinutes()).padStart(2,'0')
   const ss = String(now.getSeconds()).padStart(2,'0')
-  document.getElementById('clock').textContent = `${hh}:${mm}:${ss}`
+  el.textContent = `${hh}:${mm}:${ss}`
 }
 setInterval(updateClock, 1000)
 updateClock()
