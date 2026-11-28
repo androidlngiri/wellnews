@@ -51,6 +51,7 @@ function systemPrompt(story, agentName) {
     `भूमिका: ${PERSONA[story.b] || 'समाचार संवाददाता'}।`,
     'नियम:',
     '- शुद्ध, स्वाभाविक नेपाली भाषामा लेख्नुहोस् (देवनागरी)।',
+    '- शीर्षक (पहिलो लाइन) पनि नेपालीमा लेख्नुहोस्। अंग्रेजी शीर्षक नदिनुहोस्।',
     '- Markdown चिन्ह नप्रयोग गर्नुहोस् (bold, heading, bullet, code fence आदि नगर्नुहोस्); सादा पाठ मात्र।',
     '- ३००–४५० शब्दको समाचार संरचना: ब्युरो डेटलाइन, मुख्य तथ्य, सन्दर्भ, भनाइ, अन्त्य।',
     '- तथ्य नबनाउनुहोस्; उपलब्ध जानकारीमा मात्र आधारित रहनुहोस्। अनिश्चित भए "स्रोतका अनुसार" भन्नुहोस्।',
@@ -62,6 +63,7 @@ function systemPrompt(story, agentName) {
 function userPrompt(story) {
   return [
     `शीर्षक/विषय: ${story.t}`,
+    'माथिको शीर्षक अंग्रेजीमा भए नेपालीमा अनुवाद गरेर समाचार लेख्नुहोस्।',
     story.desc ? `उपलब्ध जानकारी: ${story.desc}` : '',
     story.src ? `स्रोत: ${story.src}` : '',
     `बिट: ${story.b}`,
@@ -71,6 +73,44 @@ function userPrompt(story) {
 }
 
 /** LLM बाट मस्यौदा */
+/** अंग्रेजी शीर्षक/पाठलाई नेपालीमा अनुवाद गर्ने */
+/** स्टोरीको शीर्षक अंग्रेजी छ भने नेपालीमा अनुवाद गरी अपडेट गर्ने */
+export async function translateStoryTitle(story) {
+  if (!story || !story.t) return story
+  if (/[ऀ-ॿ]/.test(story.t)) return story // already Nepali
+  const nepali = await translateToNepali(story.t)
+  if (nepali && nepali !== story.t) {
+    story.t = nepali
+  }
+  return story
+}
+
+export async function translateToNepali(text) {
+  if (!text) return text
+  // यदि पाठमा देवनागरी छ भने अनुवाद आवश्यक छैन
+  if (/[ऀ-ॿ]/.test(text)) return text
+
+  const status = await llmStatus()
+  if (!status.ready) {
+    // LLM छैन भने मूल पाठ फिर्ता गर्ने
+    return text
+  }
+
+  try {
+    const res = await fetch('/api/llm', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        system: 'तपाईं नेपाली अनुवादक हुनुहुन्छ। दिइएको अंग्रेजी पाठलाई स्वाभाविक नेपाली (देवनागरी) मा अनुवाद गर्नुहोस्। केवल अनुवादित पाठ मात्र फिर्ता गर्नुहोस्, अन्य कुनै व्याख्या नगर्नुहोस्।',
+        prompt: text
+      })
+    })
+    const data = await res.json().catch(() => ({}))
+    if (res.ok && data.text) return cleanText(data.text)
+  } catch { /* ignore */ }
+  return text
+}
+
 export async function generateDraft(story, agentName = 'संवाददाता') {
   const status = await llmStatus()
 
@@ -92,7 +132,14 @@ export async function generateDraft(story, agentName = 'संवाददात
     return { text: cleanText(demoDraft(story)), demo: true, provider: null, error: data.error }
   }
 
-  return { text: cleanText(data.text), demo: false, provider: data.provider, model: data.model }
+  const cleaned = cleanText(data.text)
+  // यदि पहिलो लाइन नेपाली छ भने शीर्षक अपडेट गर्ने
+  const firstLine = cleaned.split('\\n')[0].trim()
+  if (firstLine && /[ऀ-ॿ]/.test(firstLine) && firstLine.length < 120 && !story.t.includes(firstLine)) {
+    story.t = firstLine
+  }
+
+  return { text: cleaned, demo: false, provider: data.provider, model: data.model }
 }
 
 /** मस्यौदा सम्पादन/परिष्कार (फ्याक्ट-चेक पास) */

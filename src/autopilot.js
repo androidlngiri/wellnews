@@ -5,7 +5,7 @@
  */
 
 import { STAGES, STORIES, FEED, byId, advanceStory, bus } from './data.js'
-import { generateDraft, refineDraft } from './llm.js'
+import { generateDraft, refineDraft, translateStoryTitle } from './llm.js'
 
 const PILOT_KEY = 'wn:autopilot'
 const LOG_KEY = 'wn:pilotLog'
@@ -38,6 +38,7 @@ async function advanceOne(s) {
   let action = ''
 
   if (s.st === 0) {
+    await translateStoryTitle(s)
     advanceStory(s.id)
     action = `असाइन गरियो → ${STAGES[1]}`
   } else if (s.st === 1) {

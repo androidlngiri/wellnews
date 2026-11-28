@@ -8,6 +8,7 @@ import {
   CATEGORIES, getCategoryLabel, sourceColor, apiKeyStatus
 } from './news.js'
 import { createStory } from './data.js'
+import { translateStoryTitle } from './llm.js'
 
 let state = { tab: 'nepali', category: 'general', loading: false }
 let cache = { nepali: [], global: [], errors: [], hasApiKeys: false }
@@ -152,7 +153,13 @@ function ingestTop(panel, n = 3) {
     })
 
     seen.add(a.url)
-    if (story) added++
+    if (story) {
+      added++
+      // अंग्रेजी शीर्षक भए नेपालीमा अनुवाद गर्ने
+      translateStoryTitle(story).then(() => {
+        if (window.bus) window.bus.dispatchEvent(new CustomEvent('stories', { detail: { type: 'updated', story } }))
+      })
+    }
   }
 
   saveSeen(seen)
@@ -332,6 +339,10 @@ function bindItems(panel) {
       const story = createStory({ title, description: desc, sourceName: source, url })
 
       if (story) {
+        // अंग्रेजी शीर्षक भए नेपालीमा अनुवाद गर्ने
+        translateStoryTitle(story).then(() => {
+          if (window.bus) window.bus.dispatchEvent(new CustomEvent('stories', { detail: { type: 'updated', story } }))
+        })
         flash(btn, '✓ पाइपलाइनमा', '#4fbf7b')
         if (window.toast) {
           window.toast('आइडिया कार्ड बनाइयो', `<div style="margin-top:4px">${title}</div>
