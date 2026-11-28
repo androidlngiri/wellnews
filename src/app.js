@@ -604,6 +604,7 @@ function startLiveFeed() {
   activityTimer = setInterval(() => {
     const feedEl = document.getElementById('liveFeed')
     if (!feedEl) return
+    if (!FEED.length) return
     const f = FEED[rand(0,FEED.length-1)]
     const a = byId[f.a]
     const c = deptById[a?.dept]?.color || '#7d8ea1'

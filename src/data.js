@@ -371,7 +371,8 @@ export const deptById = Object.fromEntries(DEPTS.map(d => [d.id, d]))
 // Combined export for backward compatibility
 export const WN = {
   DEPTS, AGENTS, STAGES, STORIES, FEED, DESKS, REVENUE, TREND, BOARD, BREAKING, FRONT,
-  byId, deptById, CHARTS, loadData, saveStory, saveActivity, saveBreaking
+  byId, deptById, CHARTS, loadData, saveStory, saveActivity, saveBreaking,
+  createStory, advanceStory, updateStory, detectBeat
 }
 
 /* ------------------------------------------------------------------
