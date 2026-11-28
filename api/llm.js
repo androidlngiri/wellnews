@@ -2,12 +2,12 @@
 const DEFAULT_MODELS = {
   openai: 'gpt-4o-mini',
   groq: 'llama-3.3-70b-versatile',
-  openrouter: 'meta-llama/llama-3.3-70b-instruct',
-  gemini: 'gemini-flash-lite-latest',
+  openrouter: 'google/gemini-3.7-flash',
+  gemini: 'gemini-3.7-flash',
   ollama: 'llama3.1'
 }
 
-const PROVIDER_ORDER = ['openai', 'groq', 'openrouter', 'gemini', 'ollama']
+const PROVIDER_ORDER = ['gemini', 'openai', 'groq', 'openrouter', 'ollama']
 
 function providerChain(env) {
   const creds = {
@@ -28,7 +28,9 @@ function providerChain(env) {
   }))
 }
 
-async function callLLM(cfg, system, prompt) {
+async function callLLM(cfg, system, prompt, temperature, maxTokens) {
+  const temp = (typeof temperature === 'number') ? temperature : 0.75
+  const maxTok = (typeof maxTokens === 'number') ? maxTokens : 1600
   const model = cfg.model
   const signal = AbortSignal.timeout(30000)
 
@@ -41,7 +43,7 @@ async function callLLM(cfg, system, prompt) {
       body: JSON.stringify({
         systemInstruction: { parts: [{ text: system }] },
         contents: [{ role: 'user', parts: [{ text: prompt }] }],
-        generationConfig: { temperature: 0.75, maxOutputTokens: 1600 }
+        generationConfig: { temperature: temp, maxOutputTokens: maxTok }
       })
     })
     const j = await r.json().catch(() => ({}))
@@ -87,8 +89,8 @@ async function callLLM(cfg, system, prompt) {
     signal,
     body: JSON.stringify({
       model,
-      temperature: 0.75,
-      max_tokens: 1600,
+      temperature: temp,
+      max_tokens: maxTok,
       messages: [{ role: 'system', content: system }, { role: 'user', content: prompt }]
     })
   })
@@ -133,7 +135,7 @@ export default async function handler(req, res) {
   const errors = []
   for (const cfg of chain) {
     try {
-      const text = await callLLM(cfg, body.system || '', body.prompt || '')
+      const text = await callLLM(cfg, body.system || '', body.prompt || '', body.temperature, body.maxTokens)
       return res.status(200).json({ text, provider: cfg.provider, model: cfg.model })
     } catch (e) {
       errors.push(`${cfg.provider}/${cfg.model}: ${e.message}`)
