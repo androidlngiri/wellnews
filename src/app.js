@@ -226,11 +226,11 @@ function renderOverview() {
 
   return `
     <div class="kpis">
-      <div class="kpi" style="--k:#e0384a"><div class="lbl">सक्रिय एजेन्ट</div><div class="val">${totalAgents}<small>कुल</small></div><div class="delta">+२ यो महिना</div></div>
+      <div class="kpi" style="--k:#e0384a"><div class="lbl">सक्रिय एजेन्ट</div><div class="val">${totalAgents}<small>कुल</small></div><div class="delta">रियल-टाइम</div></div>
       <div class="kpi" style="--k:#e2b04a"><div class="lbl">फिल्डमा</div><div class="val">${onField}<small>रिपोर्टिङ</small></div><div class="delta">लाइभ अपडेट</div></div>
       <div class="kpi" style="--k:#37a894"><div class="lbl">सम्पादनमा</div><div class="val">${editing}<small>मस्यौदा</small></div><div class="delta">${published} प्रकाशित</div></div>
       <div class="kpi" style="--k:#5b8def"><div class="lbl">बैठकमा</div><div class="val">${inMeet}<small>समन्वय</small></div><div class="delta">${inPipeline} पाइपलाइनमा</div></div>
-      <div class="kpi" style="--k:#a37bf0"><div class="lbl">आजका भ्यु</div><div class="val">${fmtNum(CHARTS.views)}<small>युनिक ${fmtNum(CHARTS.unique)}</small></div><div class="delta">+१२% गत हप्तादेखि</div></div>
+      <div class="kpi" style="--k:#a37bf0"><div class="lbl">आजका भ्यु</div><div class="val">${fmtNum(CHARTS.views)}<small>युनिक ${fmtNum(CHARTS.unique)}</small></div><div class="delta">रियल-टाइम</div></div>
     </div>
     <div class="grid2">
       <div class="card front" id="frontPage"></div>
@@ -341,15 +341,15 @@ function renderDesks() {
 }
 
 function renderFinance() {
-  const monthly = 6480000
-  const target = 9000000
-  const expense = 4120000
+  const monthly = 0
+  const target = 0
+  const expense = 0
   const payroll = AGENTS.reduce((s,a)=>s+a.salary,0)
   return `
     <div class="grid2">
       <div class="card">
         <div class="card-h"><h2>मासिक राजस्व सारांश</h2></div>
-        <div class="big-kpi"><div class="l">वास्तविक राजस्व</div><div class="v">रु ${fmtNum(monthly)}</div><div class="s">लक्ष्य रु ${fmtNum(target)} · ${Math.round(monthly/target*100)}%</div></div>
+        <div class="big-kpi"><div class="l">वास्तविक राजस्व</div><div class="v">रु ${fmtNum(monthly)}</div><div class="s">${target ? 'लक्ष्य रु ' + fmtNum(target) + ' · ' + Math.round(monthly/target*100) + '%' : 'डेटा उपलब्ध छैन'}</div></div>
         <div style="margin-top:14px">
           ${REVENUE.map(r=>`
             <div class="bar-row">
@@ -649,6 +649,25 @@ function initApp() {
   drClose.addEventListener('click', closeDrawer)
 
   initAuthUI()
+
+  // Update nav agent count
+  const navAgents = document.getElementById('nav-agents')
+  if (navAgents) navAgents.textContent = AGENTS.length
+
+  // Populate rail-foot from agents data
+  const ceo = AGENTS.find(a => a.tier === 0) || AGENTS[0]
+  if (ceo) {
+    const whoEl = document.querySelector('.rail-foot .who')
+    if (whoEl) {
+      const initials = ceo.name.split(' ').map(w => w[0]).slice(0, 2).join('')
+      const avEl = whoEl.querySelector('.av')
+      const nameEl = whoEl.querySelector('b')
+      const roleEl = whoEl.querySelector('small')
+      if (avEl) avEl.textContent = initials
+      if (nameEl) nameEl.textContent = ceo.name
+      if (roleEl) roleEl.textContent = ceo.role
+    }
+  }
 
   bus.addEventListener('stories', () => {
     if (currentView === 'pipeline') fillPipelineBoard()
