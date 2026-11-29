@@ -266,10 +266,12 @@ async function uploadFacebookVideo(fb, videoUrl) {
     body: buf,
     signal: AbortSignal.timeout(60_000)
   })
-  const result = await uploaded.json().catch(() => ({}))
+  const bodyText = await uploaded.text()
+  let result = {}
+  try { result = JSON.parse(bodyText) } catch { /* text error */ }
   const handle = result.h || result.handle || result.video_handle
   if (!uploaded.ok || !handle) {
-    throw new Error(result.error?.message || `video upload: ${uploaded.status}`)
+    throw new Error(result.error?.message || bodyText.slice(0, 180) || `video upload: ${uploaded.status}`)
   }
   return { handle, pageId }
 }
