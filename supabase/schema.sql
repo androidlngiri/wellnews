@@ -220,3 +220,28 @@ create unique index if not exists idx_audio_digests_kind_slot
   on audio_digests (kind, slot) where slot is not null;
 alter table audio_digests enable row level security;
 create policy "Public read audio digests" on audio_digests for select to anon, authenticated using (true);
+
+-- Facebook स्वतः प्रकाशन queue (service role मात्र लेख्न/पढ्न सक्छ)
+create table if not exists social_posts (
+  id text primary key,
+  digest_id text not null references audio_digests(id) on delete cascade,
+  platform text not null check (platform in ('facebook')),
+  kind text not null,
+  title text not null,
+  description text not null default '',
+  audio_url text not null,
+  video_url text,
+  duration_seconds integer not null default 0,
+  status text not null default 'queued' check (status in ('queued','posted','failed','blocked')),
+  attempts integer not null default 0,
+  next_attempt_at timestamptz not null default now(),
+  last_error text,
+  provider_post_id text,
+  posted_at timestamptz,
+  created_at timestamptz not null default now()
+);
+create index if not exists idx_social_posts_pending
+  on social_posts (status, next_attempt_at) where status in ('queued','failed');
+create unique index if not exists idx_social_posts_digest_platform
+  on social_posts (digest_id, platform);
+alter table social_posts enable row level security;

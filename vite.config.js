@@ -1,6 +1,7 @@
 import { defineConfig, loadEnv } from 'vite'
 import { runPipeline, pipelineStatus } from './pipeline-core.js'
 import { generateDigest, listDigests } from './digest-core.js'
+import { processSocialQueue, socialStatus } from './social-core.js'
 import { authorised } from './server-auth.js'
 
 /** RSS allowlist */
@@ -486,11 +487,50 @@ function digestProxy(env) {
   }
 }
 
+/* ---------------- Facebook queue (dev mirror of /api/social) ---------------- */
+function socialProxy(env) {
+  return {
+    name: 'wn-social-proxy',
+    configureServer(server) {
+      server.middlewares.use('/api/social', async (req, res) => {
+        res.setHeader('content-type', 'application/json; charset=utf-8')
+        if (!(await authorised(req, env))) {
+          res.statusCode = 401
+          return res.end(JSON.stringify({ error: 'unauthorized' }))
+        }
+        if (req.method === 'GET') {
+          try {
+            return res.end(JSON.stringify({ ok: true, ...(await socialStatus({ env })), at: new Date().toISOString() }))
+          } catch (e) {
+            return res.end(JSON.stringify({ ok: false, error: e.message }))
+          }
+        }
+        if (req.method !== 'POST') {
+          res.statusCode = 405
+          return res.end(JSON.stringify({ error: 'GET, POST only' }))
+        }
+        let body = {}
+        try { body = JSON.parse(await readBody(req) || '{}') } catch { /* ignore */ }
+        const logs = []
+        try {
+          const result = await processSocialQueue({
+            env, limit: body.limit || 1, log: m => { logs.push(m); console.log('[social]', m) }
+          })
+          return res.end(JSON.stringify({ ...result, logs: logs.slice(-12), at: new Date().toISOString() }))
+        } catch (e) {
+          res.statusCode = 502
+          return res.end(JSON.stringify({ ok: false, error: e.message, logs, at: new Date().toISOString() }))
+        }
+      })
+    }
+  }
+}
+
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, process.cwd(), '')
 
   return {
-    plugins: [rssProxy(), llmProxy(env), ttsProxy(env), pipelineProxy(env), digestProxy(env)],
+    plugins: [rssProxy(), llmProxy(env), ttsProxy(env), pipelineProxy(env), digestProxy(env), socialProxy(env)],
     server: { port: 5173, strictPort: false },
     build: { outDir: 'dist', emptyOutDir: true }
   }

@@ -1,0 +1,273 @@
+/**
+ * WellNews — Facebook स्वतः प्रकाशन कोर
+ * • डाइजेस्ट प्रकाशित हुनासाथ social_posts मा queue हुन्छ
+ * • अर्को cron ले MP3 → static Nepali cover MP4 बनाएर Facebook Page मा पोस्ट गर्छ
+ * • retry + dedupe + token नभए "blocked"(status) राख्छ
+ */
+import { createFFmpeg } from '@ffmpeg/ffmpeg'
+import fsSync from 'node:fs'
+import fs from 'node:fs/promises'
+import os from 'node:os'
+import path from 'node:path'
+import { dbConfig, dbFetch } from './pipeline-core.js'
+import { COVER_DATA_URL } from './social-cover.js'
+
+const BUCKET = 'social'
+const CORE_VERSION = '0.11.0'
+const CORE_CDN = [
+  `https://unpkg.com/@ffmpeg/core@${CORE_VERSION}/dist`,
+  `https://cdn.jsdelivr.net/npm/@ffmpeg/core@${CORE_VERSION}/dist`
+]
+const MAX_ATTEMPTS = 3
+
+const nowIso = () => new Date().toISOString()
+const truncate = (s, n = 280) => String(s || '').slice(0, n)
+
+function facebookConfig(env) {
+  const pageId = String(env.FB_PAGE_ID || '').trim()
+  const token = String(env.FB_PAGE_ACCESS_TOKEN || '').trim()
+  return { pageId, token, ready: Boolean(pageId && token) }
+}
+
+/** डाइजेस्ट प्रकाशित भएपछि队列 मा हाल्छ — facebook नभए पनि blocked रेकर्ड राख्छ */
+export async function queueDigestSocial({ env = process.env, digest = {}, log = () => {} } = {}) {
+  if (!digest?.id) return { skipped: true, reason: 'digest id छैन' }
+  const db = dbConfig(env)
+  const fb = facebookConfig(env)
+
+  const existing = await dbFetch(db, 'social_posts', {
+    query: `?select=id,status&digest_id=eq.${encodeURIComponent(digest.id)}&platform=eq.facebook&limit=1`
+  })
+  if (existing?.length) return { skipped: true, reason: 'पहिले नै queue भइसकेको छ', status: existing[0].status }
+
+  const headlines = Array.isArray(digest.headlines) ? digest.headlines : []
+  const description = [
+    digest.title || 'वेलन्युज समाचार',
+    headlines.slice(0, 3).join('। '),
+    'पूरो समाचार वेलन्युजमा सुन्नुहोस्।',
+    'https://wellnews.vercel.app'
+  ].filter(Boolean).join('। ')
+
+  const row = {
+    id: `fb${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`,
+    digest_id: digest.id,
+    platform: 'facebook',
+    kind: digest.kind || 'fatafat',
+    title: digest.title || 'वेलन्युज अडियो बुलेटिन',
+    description,
+    audio_url: digest.audio_url || '',
+    duration_seconds: Number(digest.duration_seconds) || 0,
+    status: fb.ready ? 'queued' : 'blocked',
+    attempts: 0,
+    next_attempt_at: nowIso(),
+    last_error: fb.ready ? null : 'FB_PAGE_ID / FB_PAGE_ACCESS_TOKEN सेट गरिएको छैन',
+    created_at: nowIso()
+  }
+  await dbFetch(db, 'social_posts', { method: 'POST', body: row, prefer: 'return=minimal' })
+  log(`facebook queue: ${row.status} (${digest.kind || 'fatafat'})`)
+  return { ok: true, status: row.status, id: row.id }
+}
+
+/* ---------- MP4 بنانे (ffmpeg.wasm, १ fps static cover) ---------- */
+
+async function ensureCore() {
+  const dir = path.join(os.tmpdir(), 'wn-ffmpeg-core')
+  await fs.mkdir(dir, { recursive: true })
+  const files = ['ffmpeg-core.js', 'ffmpeg-core.wasm', 'ffmpeg-core.worker.js']
+  for (const f of files) {
+    const target = path.join(dir, f)
+    try {
+      const st = await fs.stat(target)
+      if (st.size > 1000) continue
+    } catch { /* download गर्छौँ */ }
+
+    let ok = false
+    for (const base of CORE_CDN) {
+      try {
+        const r = await fetch(`${base}/${f}`, { signal: AbortSignal.timeout(30_000) })
+        if (!r.ok) continue
+        await fs.writeFile(target, Buffer.from(await r.arrayBuffer()))
+        ok = true
+        break
+      } catch { /* अर्को CDN */ }
+    }
+    if (!ok) throw new Error(`ffmpeg core डाउनलोड गर्न सकिएन: ${f}`)
+  }
+  return path.join(dir, 'ffmpeg-core.js')
+}
+
+/** ffmpeg-core लाई local file path मा fetch गर्न दिने अस्थायी प्याच */
+function patchLocalFetch() {
+  const original = globalThis.fetch
+  globalThis.fetch = (input, init) => {
+    const u = typeof input === 'string' ? input : (input instanceof URL ? input.href : (input?.url || input?.href))
+    if (u && (u.startsWith('file:') || /^[A-Za-z]:[\\/]/.test(u) || u.startsWith('/tmp/'))) {
+      try {
+        const buf = u.startsWith('file:') ? fsSync.readFileSync(new URL(u)) : fsSync.readFileSync(u)
+        return Promise.resolve(new Response(buf, { headers: { 'content-type': 'application/wasm' } }))
+      } catch (e) { return Promise.reject(e) }
+    }
+    return original(input, init)
+  }
+  return () => { globalThis.fetch = original }
+}
+
+async function makeMp4(audioUrl, log) {
+  const restoreFetch = patchLocalFetch()
+  let ffmpeg
+  try {
+    const corePath = await ensureCore()
+    ffmpeg = createFFmpeg({ corePath, log: false })
+    await ffmpeg.load()
+
+    ffmpeg.FS('writeFile', 'cover.png', Buffer.from(COVER_DATA_URL.split(',')[1], 'base64'))
+    const r = await fetch(audioUrl, { signal: AbortSignal.timeout(30_000) })
+    if (!r.ok) throw new Error(`audio download: ${r.status}`)
+    ffmpeg.FS('writeFile', 'audio.mp3', new Uint8Array(await r.arrayBuffer()))
+
+    const started = Date.now()
+    await ffmpeg.run(
+      '-loop', '1', '-framerate', '1', '-i', 'cover.png',
+      '-i', 'audio.mp3',
+      '-c:v', 'libx264', '-tune', 'stillimage', '-preset', 'ultrafast',
+      '-c:a', 'aac', '-b:a', '96k', '-ar', '44100',
+      '-pix_fmt', 'yuv420p', '-r', '1', '-shortest',
+      'out.mp4'
+    )
+    const buf = Buffer.from(ffmpeg.FS('readFile', 'out.mp4'))
+    if (buf.subarray(4, 8).toString() !== 'ftyp') throw new Error('अमान्य MP4')
+    log(`facebook: MP4 तयार (${Math.round(buf.length / 1024)} KB, ${Math.round((Date.now() - started) / 1000)}s)`)
+    return buf
+  } finally {
+    try { ffmpeg?.exit() } catch { /* ignore */ }
+    restoreFetch()
+  }
+}
+
+async function uploadVideo(db, filename, buf) {
+  const r = await fetch(`${db.url}/storage/v1/object/${BUCKET}/${filename}`, {
+    method: 'POST',
+    headers: {
+      apikey: db.key,
+      authorization: `Bearer ${db.key}`,
+      'content-type': 'video/mp4',
+      'x-upsert': 'true'
+    },
+    body: buf,
+    signal: AbortSignal.timeout(25_000)
+  })
+  const txt = await r.text()
+  if (!r.ok) throw new Error(`storage upload: ${r.status} ${txt.slice(0, 160)}`)
+  return `${db.url}/storage/v1/object/public/${BUCKET}/${filename}`
+}
+
+/* ---------- Facebook पोस्ट ---------- */
+
+function fbMessage(post, videoUrl) {
+  return [
+    post.title,
+    post.description?.replace(/^.*?।\s*/, '') || '',
+    `भिडियो: ${videoUrl}`,
+    'वेलन्युज — नेपाली समाचार, आवाजमा।'
+  ].filter(Boolean).join('\n')
+}
+
+async function postToFacebook(env, post, videoUrl) {
+  const { pageId, token } = facebookConfig(env)
+  const endpoint = `https://graph.facebook.com/${encodeURIComponent(pageId)}/videos`
+  const params = new URLSearchParams({ access_token: token })
+
+  // १) file_url (सबैभन्दा सजिलो)
+  try {
+    const r = await fetch(`${endpoint}?${params}`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ file_url: videoUrl, title: post.title, description: fbMessage(post, videoUrl) }),
+      signal: AbortSignal.timeout(45_000)
+    })
+    const j = await r.json()
+    if (r.ok && j.id) return { id: j.id, mode: 'file_url' }
+    if (!r.ok) var firstError = `${r.status}: ${j.error?.message || JSON.stringify(j).slice(0, 160)}`
+  } catch (e) { var firstError = String(e.message).slice(0, 160) }
+
+  // २) multipart fallback
+  const form = new FormData()
+  form.append('access_token', token)
+  form.append('title', post.title)
+  form.append('description', fbMessage(post, videoUrl))
+  form.append('file', new Blob([await (await fetch(videoUrl)).arrayBuffer()], { type: 'video/mp4' }), 'wellnews.mp4')
+  const r2 = await fetch(endpoint, { method: 'POST', body: form, signal: AbortSignal.timeout(45_000) })
+  const j2 = await r2.json()
+  if (r2.ok && j2.id) return { id: j2.id, mode: 'multipart' }
+  throw new Error(firstError || `${r2.status}: ${j2.error?.message || 'facebook upload failed'}`)
+}
+
+/* ---------- Queue processor ---------- */
+
+export async function processSocialQueue({ env = process.env, limit = 1, log = () => {} } = {}) {
+  const db = dbConfig(env)
+  const fb = facebookConfig(env)
+  if (!fb.ready) return { ok: true, skipped: true, reason: 'Facebook token छैन', status: 'blocked' }
+
+  const n = Math.max(1, Math.min(3, Number(limit) || 1))
+  const query = [
+    '?select=*',
+    'platform=eq.facebook',
+    'status=in.(queued,failed)',
+    `attempts=lt.${MAX_ATTEMPTS}`,
+    `next_attempt_at=lt.${encodeURIComponent(nowIso())}`,
+    `order=created_at.asc&limit=${n}`
+  ].join('&')
+  const rows = await dbFetch(db, 'social_posts', { query })
+  if (!rows?.length) return { ok: true, skipped: true, reason: 'पेन्डिङ पोस्ट छैन' }
+
+  const results = []
+  for (const post of rows) {
+    const attempts = Number(post.attempts || 0) + 1
+    try {
+      if (!post.video_url) {
+        if (!post.audio_url) throw new Error('audio_url छैन')
+        const mp4 = await makeMp4(post.audio_url, log)
+        const filename = `video/${post.digest_id || post.id}-${Date.now().toString(36)}.mp4`
+        post.video_url = await uploadVideo(db, filename, mp4)
+      }
+      const published = await postToFacebook(env, post, post.video_url)
+      await dbFetch(db, 'social_posts', {
+        method: 'PATCH',
+        query: `?id=eq.${encodeURIComponent(post.id)}`,
+        body: {
+          status: 'posted', video_url: post.video_url, provider_post_id: published.id,
+          attempts, posted_at: nowIso(), last_error: null
+        },
+        prefer: 'return=minimal'
+      })
+      log(`facebook: पोस्ट भयो (${published.mode}, id ${published.id})`)
+      results.push({ ok: true, id: post.id, digest_id: post.digest_id, mode: published.mode, postId: published.id })
+    } catch (e) {
+      const msg = truncate(e.message || e)
+      const next = new Date(Date.now() + attempts * 5 * 60_000).toISOString()
+      await dbFetch(db, 'social_posts', {
+        method: 'PATCH',
+        query: `?id=eq.${encodeURIComponent(post.id)}`,
+        body: {
+          status: attempts >= MAX_ATTEMPTS ? 'failed' : 'queued',
+          attempts, next_attempt_at: next, last_error: msg,
+          // MP4 already uploaded — reuse it on retry instead of regenerating
+          ...(post.video_url ? { video_url: post.video_url } : {})
+        },
+        prefer: 'return=minimal'
+      })
+      log(`facebook असफल (${attempts}/${MAX_ATTEMPTS}): ${msg}`)
+      results.push({ ok: false, id: post.id, error: msg, attempts })
+    }
+  }
+  return { ok: true, skipped: false, results }
+}
+
+export async function socialStatus({ env = process.env } = {}) {
+  const db = dbConfig(env)
+  const rows = await dbFetch(db, 'social_posts', { query: '?select=status,platform' })
+  const counts = { queued: 0, posted: 0, failed: 0, blocked: 0 }
+  for (const r of rows || []) if (r.platform === 'facebook' && counts[r.status] != null) counts[r.status]++
+  return { counts, facebookReady: facebookConfig(env).ready }
+}

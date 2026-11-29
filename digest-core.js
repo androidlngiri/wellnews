@@ -8,6 +8,7 @@ import {
   dbConfig, dbFetch, llmChain, generate, cleanNepali, hasLatin
 } from './pipeline-core.js'
 import { synthesizeSpeech } from './tts-core.js'
+import { queueDigestSocial } from './social-core.js'
 
 const BUCKET = 'digests'
 const MAX_STORIES = { fatafat: 5, morning: 10, evening: 10 }
@@ -224,6 +225,13 @@ export async function generateDigest({ env = process.env, kind = 'fatafat', forc
   }
   await dbFetch(db, 'audio_digests', { method: 'POST', body: row, prefer: 'return=minimal' })
   log(`${kind}: प्रकाशित ✓`)
+
+  // सामाजिक सञ्जालमा स्वतः पोस्टको लागि queue (Facebook मात्र; token नभए blocked)
+  try {
+    await queueDigestSocial({ env, digest: row, log })
+  } catch (e) {
+    log(`social queue असफल (मुख्य प्रकाशनलाई असर गर्दैन): ${String(e.message).slice(0, 100)}`)
+  }
 
   return {
     ok: true, skipped: false, kind, slot, id: row.id,
