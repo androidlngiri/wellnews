@@ -1,6 +1,7 @@
 /**
  * WellNews — Public Site (सार्वजनिक साइट)
  * केवल प्रकाशित समाचारहरू मात्र देखिन्छन्।
+ * पेशेवर समाचार-साइट लेआउट + ठूला अक्षर + समाचार सुन्ने (TTS) सुविधा।
  */
 
 import { STAGES, STORIES, byId, bus } from './data.js'
@@ -19,31 +20,132 @@ function nepaliDateStr(date) {
 
 function publishedStories() { return STORIES.filter(s => s.st === 5) }
 function agentName(s) { const a = byId[s.a]; return a ? a.name : 'WellNews संवाददाता' }
-function excerpt(s, n = 200) {
+function readTime(s) {
+  const words = s.w || ((s.body || '').split(/\s+/).filter(Boolean).length)
+  return Math.max(1, Math.round(words / 180))
+}
+function excerpt(s, n = 220) {
   const body = (s.body || '').replace(/\s+/g, ' ').trim()
-  if (body) return body.length > n ? body.slice(0, n) + '…' : body
+  if (body) return body.length > n ? body.slice(0, n).trim() + '…' : body
   return `${s.t} — ${s.b} डेस्कबाट प्रकाशित समाचार।`
+}
+/** सुन्नका लागि छोटो सारांश (पहिलो २–३ वाक्य) */
+function summaryFor(s, max = 480) {
+  const body = (s.body || '').replace(/\s+/g, ' ').trim()
+  if (!body) return s.t
+  const sentences = body.split(/(?<=[।?!])\s+/).filter(Boolean)
+  let out = ''
+  for (const sent of sentences) {
+    if ((out + ' ' + sent).trim().length > max && out) break
+    out = (out + ' ' + sent).trim()
+  }
+  return out || body.slice(0, max)
+}
+
+// ---------- Text-to-Speech (नेपाली) ----------
+let ttsVoice = null
+function pickVoice() {
+  if (!('speechSynthesis' in window)) return null
+  const voices = window.speechSynthesis.getVoices()
+  ttsVoice =
+    voices.find(v => /^ne([-_]|$)/i.test(v.lang)) ||
+    voices.find(v => /nepali/i.test(v.name)) ||
+    voices.find(v => /^hi([-_]|$)/i.test(v.lang)) || // देवनागरी उच्चारणको नजिकको विकल्प
+    null
+  return ttsVoice
+}
+if ('speechSynthesis' in window) {
+  pickVoice()
+  window.speechSynthesis.onvoiceschanged = pickVoice
+}
+
+let ttsBar = null
+function ensureTtsBar() {
+  if (ttsBar) return ttsBar
+  ttsBar = document.createElement('div')
+  ttsBar.className = 'pubsite-ttsbar'
+  ttsBar.innerHTML = `
+    <div class="pubsite-ttsbar-icon">🔊</div>
+    <div class="pubsite-ttsbar-info">
+      <b class="pubsite-ttsbar-title">समाचार सुनिँदैछ…</b>
+      <span class="pubsite-ttsbar-sub">WellNews आवाज</span>
+    </div>
+    <div class="pubsite-ttsbar-controls">
+      <button class="pubsite-ttsbar-btn" data-tts="toggle" title="रोक्नुहोस् / जारी राख्नुहोस्">⏸</button>
+      <button class="pubsite-ttsbar-btn" data-tts="stop" title="बन्द गर्नुहोस्">⏹</button>
+    </div>
+  `
+  document.body.appendChild(ttsBar)
+  ttsBar.querySelector('[data-tts="toggle"]').addEventListener('click', () => {
+    if (!('speechSynthesis' in window)) return
+    if (window.speechSynthesis.paused) { window.speechSynthesis.resume(); ttsBar.querySelector('[data-tts="toggle"]').textContent = '⏸' }
+    else { window.speechSynthesis.pause(); ttsBar.querySelector('[data-tts="toggle"]').textContent = '▶' }
+  })
+  ttsBar.querySelector('[data-tts="stop"]').addEventListener('click', stopTts)
+  return ttsBar
+}
+
+function stopTts() {
+  if ('speechSynthesis' in window) window.speechSynthesis.cancel()
+  if (ttsBar) { ttsBar.classList.remove('on'); ttsBar.querySelector('[data-tts="toggle"]').textContent = '⏸' }
+}
+
+function speak(text, title) {
+  if (!('speechSynthesis' in window)) {
+    alert('यो ब्राउजरमा आवाज सुविधा उपलब्ध छैन। कृपया Chrome वा Edge प्रयोग गर्नुहोस्।')
+    return
+  }
+  window.speechSynthesis.cancel()
+  const bar = ensureTtsBar()
+  bar.querySelector('.pubsite-ttsbar-title').textContent = title || 'समाचार सुनिँदैछ…'
+  bar.querySelector('[data-tts="toggle"]').textContent = '⏸'
+  bar.classList.add('on')
+
+  const u = new SpeechSynthesisUtterance(text)
+  const v = ttsVoice || pickVoice()
+  if (v) u.voice = v
+  u.lang = v ? v.lang : 'ne-NP'
+  u.rate = 0.95
+  u.pitch = 1
+  u.onend = () => { if (ttsBar) ttsBar.classList.remove('on') }
+  u.onerror = () => { if (ttsBar) ttsBar.classList.remove('on') }
+  window.speechSynthesis.speak(u)
 }
 
 // ---------- Full article reader (modal) ----------
 function openReader(story) {
   const overlay = document.createElement('div')
   overlay.className = 'pubsite-reader-overlay'
+  const summary = summaryFor(story)
   overlay.innerHTML = `
-    <div class="pubsite-reader">
+    <div class="pubsite-reader" role="dialog" aria-modal="true" aria-label="${esc(story.t)}">
       <button class="pubsite-reader-close" aria-label="बन्द गर्नुहोस्">×</button>
-      <div class="pubsite-reader-beat">${esc(story.b)}</div>
-      <h1 class="pubsite-reader-title">${esc(story.t)}</h1>
-      <div class="pubsite-reader-meta">
-        <span>${esc(agentName(story))}</span>
-        <span>·</span>
-        <span>${story.w ? story.w + ' शब्द' : ''}</span>
-        ${story.src ? `<span>·</span><span>${esc(story.src)}</span>` : ''}
+      <div class="pubsite-reader-top">
+        <span class="pubsite-kicker">${esc(story.b)}</span>
+        <h1 class="pubsite-reader-title">${esc(story.t)}</h1>
+        <div class="pubsite-byline">
+          <span class="pubsite-byline-name">${esc(agentName(story))}</span>
+          <span class="pubsite-dot">•</span>
+          <span>${nepaliDateStr()}</span>
+          <span class="pubsite-dot">•</span>
+          <span>${toNepaliDigits(readTime(story))} मिनेट पढाई</span>
+        </div>
       </div>
-      <div class="pubsite-reader-body">${esc(story.body || excerpt(story, 10000)).replace(/\n/g, '<br>')}</div>
+
+      <div class="pubsite-listen-card">
+        <div class="pubsite-listen-text">
+          <b>🔊 यो समाचार सुन्नुहोस्</b>
+          <span>आवाजमा सारांश सुन्नका लागि तलको बटन थिच्नुहोस्।</span>
+        </div>
+        <button class="pubsite-listen-btn" data-listen="summary">▶ सारांश सुन्नुहोस्</button>
+        <button class="pubsite-listen-btn ghost" data-listen="full">पूरा सुन्नुहोस्</button>
+      </div>
+
+      <div class="pubsite-reader-body">${esc(story.body || excerpt(story, 10000)).replace(/\n/g, '</p><p>').replace(/^/, '<p>').replace(/$/, '</p>')}</div>
+
       <div class="pubsite-reader-actions">
         <button class="pubsite-action-btn" data-copy="${esc(story.body || story.t)}">📋 टेक्स्ट कपी</button>
-        <a class="pubsite-action-btn" href="https://twitter.com/intent/tweet?text=${encodeURIComponent(story.t)}" target="_blank" rel="noopener">𝕏 साझेदारी</a>
+        <a class="pubsite-action-btn" href="https://twitter.com/intent/tweet?text=${encodeURIComponent(story.t)}" target="_blank" rel="noopener">𝕏 सेयर</a>
         <a class="pubsite-action-btn" href="https://wa.me/?text=${encodeURIComponent(story.t)}" target="_blank" rel="noopener">WhatsApp</a>
         ${story.url ? `<a class="pubsite-action-btn" href="${esc(story.url)}" target="_blank" rel="noopener">स्रोत →</a>` : ''}
       </div>
@@ -53,14 +155,19 @@ function openReader(story) {
   document.body.style.overflow = 'hidden'
 
   const close = () => {
+    stopTts()
     overlay.remove()
     document.body.style.overflow = ''
+    document.removeEventListener('keydown', onKey)
   }
+  const onKey = (e) => { if (e.key === 'Escape') close() }
   overlay.querySelector('.pubsite-reader-close').addEventListener('click', close)
   overlay.addEventListener('click', (e) => { if (e.target === overlay) close() })
-  document.addEventListener('keydown', function esc(e) { if (e.key === 'Escape') { close(); document.removeEventListener('keydown', esc) } })
+  document.addEventListener('keydown', onKey)
 
-  // Wire copy button
+  overlay.querySelector('[data-listen="summary"]')?.addEventListener('click', () => speak(summary, story.t))
+  overlay.querySelector('[data-listen="full"]')?.addEventListener('click', () => speak(`${story.t}. ${story.body || summary}`, story.t))
+
   overlay.querySelector('[data-copy]')?.addEventListener('click', async (e) => {
     try {
       await navigator.clipboard.writeText(e.currentTarget.dataset.copy)
@@ -70,228 +177,287 @@ function openReader(story) {
   })
 }
 
+// ---------- Reusable partials ----------
+function leadBlock(s) {
+  return `
+    <article class="pubsite-lead" data-id="${esc(s.id)}" data-beat="${esc(s.b)}">
+      <span class="pubsite-kicker">${esc(s.b)}</span>
+      <h1 class="pubsite-lead-title">${esc(s.t)}</h1>
+      <p class="pubsite-lead-dek">${esc(excerpt(s, 320))}</p>
+      <div class="pubsite-byline">
+        <span class="pubsite-byline-name">${esc(agentName(s))}</span>
+        <span class="pubsite-dot">•</span>
+        <span>${toNepaliDigits(readTime(s))} मिनेट पढाई</span>
+      </div>
+      <div class="pubsite-lead-actions">
+        <button class="pubsite-readmore" data-id="${esc(s.id)}">पूरा पढ्नुहोस् →</button>
+        <button class="pubsite-listen-mini" data-speak="${esc(s.id)}" title="सारांश सुन्नुहोस्">🔊 सुन्नुहोस्</button>
+      </div>
+    </article>
+  `
+}
+
+function cardBlock(s) {
+  return `
+    <article class="pubsite-card" data-id="${esc(s.id)}" data-beat="${esc(s.b)}">
+      <span class="pubsite-kicker">${esc(s.b)}</span>
+      <h2 class="pubsite-card-title">${esc(s.t)}</h2>
+      <p class="pubsite-card-dek">${esc(excerpt(s, 150))}</p>
+      <div class="pubsite-byline">
+        <span class="pubsite-byline-name">${esc(agentName(s))}</span>
+        <span class="pubsite-dot">•</span>
+        <span>${toNepaliDigits(readTime(s))} मिनेट</span>
+      </div>
+      <div class="pubsite-card-actions">
+        <button class="pubsite-readmore sm" data-id="${esc(s.id)}">पढ्नुहोस् →</button>
+        <button class="pubsite-listen-mini" data-speak="${esc(s.id)}" title="सारांश सुन्नुहोस्">🔊</button>
+      </div>
+    </article>
+  `
+}
+
+function sideItem(s, i) {
+  return `
+    <li class="pubsite-side-item" data-id="${esc(s.id)}" data-beat="${esc(s.b)}">
+      <span class="pubsite-side-num">${toNepaliDigits(i + 1)}</span>
+      <div>
+        <h3 class="pubsite-side-title">${esc(s.t)}</h3>
+        <span class="pubsite-side-meta">${esc(s.b)} · ${toNepaliDigits(readTime(s))} मिनेट</span>
+      </div>
+    </li>
+  `
+}
+
+function header(beats, activeBeat) {
+  return `
+    <header class="pubsite-header">
+      <div class="pubsite-utility">
+        <div class="pubsite-utility-inner">
+          <span class="pubsite-utility-date">${nepaliDateStr()}</span>
+          <div class="pubsite-utility-links">
+            <a href="/admin">सम्पादकीय</a>
+            <a href="#" data-beat="all">RSS</a>
+            <a href="#footer">सम्पर्क</a>
+          </div>
+        </div>
+      </div>
+
+      <div class="pubsite-masthead">
+        <a href="/" class="pubsite-logo">WellNews</a>
+        <div class="pubsite-tagline">सत्य, स्वतन्त्र र निष्पक्ष समाचार</div>
+      </div>
+
+      <nav class="pubsite-navbar">
+        <div class="pubsite-navbar-inner">
+          <a href="#" class="pubsite-navlink ${activeBeat === 'all' ? 'on' : ''}" data-beat="all">मुख्य पृष्ठ</a>
+          ${beats.map(b => `<a href="#" class="pubsite-navlink ${activeBeat === b ? 'on' : ''}" data-beat="${esc(b)}">${esc(b)}</a>`).join('')}
+          <div class="pubsite-searchbox">
+            <span class="pubsite-searchicon">🔍</span>
+            <input type="search" id="pubSearch" placeholder="समाचार खोज्नुहोस्…" aria-label="समाचार खोज्नुहोस्" />
+          </div>
+        </div>
+      </nav>
+    </header>
+  `
+}
+
+function footer() {
+  return `
+    <footer class="pubsite-footer" id="footer">
+      <div class="pubsite-footer-inner">
+        <div class="pubsite-footer-brand">
+          <span class="pubsite-logo sm">WellNews</span>
+          <p>नेपाली समाचार एजेन्सी · काठमाडौं</p>
+          <p class="pubsite-footer-note">तथ्यमा आधारित, स्वतन्त्र र निष्पक्ष समाचार।</p>
+        </div>
+        <div class="pubsite-footer-col">
+          <h4>विधा</h4>
+          <p>राजनीति · अर्थतन्त्र · समाज</p>
+          <p>खेलकुद · प्रविधि · विश्व</p>
+        </div>
+        <div class="pubsite-footer-col">
+          <h4>सम्पर्क</h4>
+          <p>info@wellnews.com.np</p>
+          <p>काठमाडौं, नेपाल</p>
+        </div>
+        <div class="pubsite-footer-col">
+          <h4>सामाजिक</h4>
+          <p><a href="https://twitter.com" target="_blank" rel="noopener">𝕏 Twitter</a></p>
+          <p><a href="https://facebook.com" target="_blank" rel="noopener">f Facebook</a></p>
+        </div>
+      </div>
+      <div class="pubsite-copyright">
+        © ${toNepaliDigits(new Date().getFullYear())} WellNews · सबै अधिकार सुरक्षित
+      </div>
+    </footer>
+  `
+}
+
+// ---------- Main render ----------
 export function renderPublicSite() {
   const stories = publishedStories()
-  const beats = [...new Set(stories.map(s => s.b))]
+  const beats = [...new Set(stories.map(s => s.b))].filter(Boolean)
 
-  if (stories.length === 0) {
-    return renderWelcome()
-  }
+  if (stories.length === 0) return renderWelcome(beats)
+
+  const lead = stories[0]
+  const rest = stories.slice(1)
+  const sidebar = rest.slice(0, 5)
+  const grid = rest.slice(5)
 
   return `
     <div class="pubsite">
-      <header class="pubsite-mast">
-        <div class="pubsite-mast-inner">
-          <a href="/" class="pubsite-logo">WellNews</a>
-          <div class="pubsite-tagline">नेपाली समाचार एजेन्सी · काठमाडौं</div>
-          <div class="pubsite-date">${nepaliDateStr()}</div>
-        </div>
-        <nav class="pubsite-nav">
-          <a href="#" data-beat="all" class="on">सबै</a>
-          ${beats.map(b => `<a href="#" data-beat="${esc(b)}">${esc(b)}</a>`).join('')}
-        </nav>
-        <div class="pubsite-search">
-          <input type="search" id="pubSearch" placeholder="समाचार खोज्नुहोस्..." />
-        </div>
-      </header>
-
+      ${header(beats, 'all')}
       <main class="pubsite-main">
-        <!-- Lead story -->
-        <article class="pubsite-lead" data-id="${esc(stories[0].id)}" data-beat="${esc(stories[0].b)}">
-          <div class="pubsite-beat">${esc(stories[0].b)}</div>
-          <h1>${esc(stories[0].t)}</h1>
-          <div class="pubsite-meta">
-            <span>${esc(agentName(stories[0]))}</span>
-            <span>·</span>
-            <span>${stories[0].w ? stories[0].w + ' शब्द' : ''}</span>
-            ${stories[0].src ? `<span>·</span><span>${esc(stories[0].src)}</span>` : ''}
-          </div>
-          <p>${esc(excerpt(stories[0], 400))}</p>
-          <button class="pubsite-readmore" data-id="${esc(stories[0].id)}">पूरा पढ्नुहोस् →</button>
-        </article>
-
-        <!-- Story grid -->
-        <div class="pubsite-grid">
-          ${stories.slice(1).map(s => `
-            <article class="pubsite-card" data-id="${esc(s.id)}" data-beat="${esc(s.b)}">
-              <div class="pubsite-beat">${esc(s.b)}</div>
-              <h2>${esc(s.t)}</h2>
-              <p>${esc(excerpt(s, 160))}</p>
-              <div class="pubsite-meta">
-                <span>${esc(agentName(s))}</span>
-                ${s.w ? `<span>· ${s.w} शब्द</span>` : ''}
-              </div>
-              <button class="pubsite-readmore" data-id="${esc(s.id)}">पूरा पढ्नुहोस् →</button>
-            </article>
-          `).join('')}
-        </div>
-      </main>
-
-      <footer class="pubsite-footer">
-        <div class="pubsite-footer-inner">
-          <div>
-            <h3>WellNews</h3>
-            <p>नेपाली समाचार एजेन्सी · काठमाडौं</p>
-            <p style="margin-top:8px;font-size:11px;color:var(--dim-2)">तथ्यमा आधारित, स्वतन्त्र र निष्पक्ष समाचार</p>
-          </div>
-          <div>
-            <h4>RSS फिड</h4>
-            <a href="/api/rss?url=https://onlinekhabar.com/rss" target="_blank">📡 RSS सब्स्क्राइब गर्नुहोस्</a>
-          </div>
-          <div>
-            <h4>सम्पर्क</h4>
-            <p>info@wellnews.com.np</p>
-          </div>
-          <div>
-            <h4>सामाजिक</h4>
-            <div style="display:flex;gap:8px;flex-wrap:wrap">
-              <a href="https://twitter.com" target="_blank" rel="noopener">𝕏</a>
-              <a href="https://facebook.com" target="_blank" rel="noopener">f</a>
-              <a href="https://instagram.com" target="_blank" rel="noopener">📷</a>
+        <section class="pubsite-hero">
+          ${leadBlock(lead)}
+          <aside class="pubsite-sidebar">
+            <div class="pubsite-sidebar-head">
+              <h2>ताजा अपडेट</h2>
+              <span class="pubsite-live-dot"></span>
             </div>
+            <ol class="pubsite-side-list">
+              ${sidebar.map((s, i) => sideItem(s, i)).join('')}
+            </ol>
+          </aside>
+        </section>
+
+        ${grid.length ? `
+        <section class="pubsite-section">
+          <div class="pubsite-section-head"><h2>थप समाचार</h2></div>
+          <div class="pubsite-grid">
+            ${grid.map(cardBlock).join('')}
           </div>
-        </div>
-        <div class="pubsite-copyright">
-          © ${toNepaliDigits(new Date().getFullYear())} WellNews · सबै अधिकार सुरक्षित
-        </div>
-      </footer>
+        </section>` : ''}
+
+        <section class="pubsite-cta">
+          <div>
+            <h2>दैनिक ब्रिफिङ इमेलमा</h2>
+            <p>दिनको मुख्य समाचार सिधै तपाईंको इनबक्समा पाउनुहोस्।</p>
+          </div>
+          <div class="pubsite-subscribe">
+            <input type="email" placeholder="तपाईंको इमेल" id="pubEmail" aria-label="इमेल" />
+            <button class="pubsite-sub-btn" id="pubSubBtn">सब्स्क्राइब</button>
+          </div>
+          <div class="pubsite-sub-msg" id="pubSubMsg"></div>
+        </section>
+      </main>
+      ${footer()}
     </div>
   `
 }
 
-function renderWelcome() {
+function renderWelcome(beats = []) {
   return `
     <div class="pubsite">
-      <header class="pubsite-mast">
-        <div class="pubsite-mast-inner">
-          <a href="/" class="pubsite-logo">WellNews</a>
-          <div class="pubsite-tagline">नेपाली समाचार एजेन्सी · काठमाडौं</div>
-          <div class="pubsite-date">${nepaliDateStr()}</div>
-        </div>
-      </header>
+      ${header(beats, 'all')}
       <main class="pubsite-main">
         <div class="pubsite-welcome">
           <div class="pubsite-welcome-hero">
+            <span class="pubsite-kicker">नयाँ पुस्ताको समाचार एजेन्सी</span>
             <h1>स्वागत छ WellNews मा</h1>
-            <p class="pubsite-welcome-sub">नेपालको नयाँ पुस्ताको समाचार एजेन्सी — तथ्यमा आधारित, स्वतन्त्र र निष्पक्ष</p>
+            <p class="pubsite-welcome-sub">नेपालको नयाँ पुस्ताको समाचार एजेन्सी — तथ्यमा आधारित, स्वतन्त्र र निष्पक्ष।</p>
           </div>
           <div class="pubsite-welcome-grid">
             <div class="pubsite-welcome-card">
               <div class="pubsite-welcome-icon">📰</div>
               <h3>समाचार</h3>
-              <p>राजनीति, अर्थतन्त्र, खेलकुद, प्रविधि, समाज — सबै बिटका ताजा समाचारहरू</p>
+              <p>राजनीति, अर्थतन्त्र, खेलकुद, प्रविधि, समाज — सबै विधाका ताजा समाचार।</p>
+            </div>
+            <div class="pubsite-welcome-card">
+              <div class="pubsite-welcome-icon">🔊</div>
+              <h3>सुन्न मिल्ने</h3>
+              <p>हरेक समाचारको सारांश आवाजमा सुन्न सकिन्छ।</p>
             </div>
             <div class="pubsite-welcome-card">
               <div class="pubsite-welcome-icon">🔍</div>
               <h3>फ्याक्ट-चेक</h3>
-              <p>प्रत्येक दाबी स्वतन्त्र रूपमा प्रमाणित गरिन्छ</p>
-            </div>
-            <div class="pubsite-welcome-card">
-              <div class="pubsite-welcome-icon">📧</div>
-              <h3>न्यूजलेटर</h3>
-              <p>दैनिक ब्रिफिङ इमेलमा पाउनुहोस्</p>
+              <p>प्रत्येक दाबी स्वतन्त्र रूपमा प्रमाणित गरिन्छ।</p>
             </div>
           </div>
           <div class="pubsite-welcome-cta">
-            <h2>पहिलो समाचार आउँदैछ...</h2>
+            <h2>पहिलो समाचार आउँदैछ…</h2>
             <p>हाम्रो टोलीले समाचार तयार गर्दैछ। अपडेटका लागि सब्स्क्राइब गर्नुहोस्।</p>
             <div class="pubsite-subscribe">
-              <input type="email" placeholder="तपाईंको इमेल" id="pubEmail" />
+              <input type="email" placeholder="तपाईंको इमेल" id="pubEmail" aria-label="इमेल" />
               <button class="pubsite-sub-btn" id="pubSubBtn">सब्स्क्राइब</button>
             </div>
             <div class="pubsite-sub-msg" id="pubSubMsg"></div>
           </div>
-          <div class="pubsite-welcome-links">
-            <a href="/api/rss?url=https://onlinekhabar.com/rss" target="_blank">📡 RSS फिड</a>
-            <a href="https://twitter.com" target="_blank" rel="noopener">𝕏 Twitter</a>
-            <a href="https://facebook.com" target="_blank" rel="noopener">f Facebook</a>
-          </div>
         </div>
       </main>
-      <footer class="pubsite-footer">
-        <div class="pubsite-footer-inner">
-          <div>
-            <h3>WellNews</h3>
-            <p>नेपाली समाचार एजेन्सी · काठमाडौं</p>
-          </div>
-          <div>
-            <h4>RSS फिड</h4>
-            <a href="/api/rss?url=https://onlinekhabar.com/rss" target="_blank">📡 RSS सब्स्क्राइब गर्नुहोस्</a>
-          </div>
-          <div>
-            <h4>सम्पर्क</h4>
-            <p>info@wellnews.com.np</p>
-          </div>
-        </div>
-        <div class="pubsite-copyright">
-          © ${toNepaliDigits(new Date().getFullYear())} WellNews · सबै अधिकार सुरक्षित
-        </div>
-      </footer>
+      ${footer()}
     </div>
   `
 }
 
+// ---------- Mount ----------
 export function mountPublicSite() {
-  // Subscribe button
+  if ('speechSynthesis' in window) window.speechSynthesis.cancel()
+
+  // Subscribe
   const subBtn = document.getElementById('pubSubBtn')
   if (subBtn) {
     subBtn.addEventListener('click', () => {
       const email = document.getElementById('pubEmail')?.value?.trim()
       const msg = document.getElementById('pubSubMsg')
       if (!email || !email.includes('@')) {
-        if (msg) { msg.textContent = 'कृपया मान्य इमेल हाल्नुहोस्'; msg.style.color = '#e0384a' }
+        if (msg) { msg.textContent = 'कृपया मान्य इमेल हाल्नुहोस्'; msg.style.color = '#c0392b' }
         return
       }
-      if (msg) { msg.textContent = '✓ सब्स्क्राइब भयो! धन्यवाद।'; msg.style.color = '#4fbf7b' }
+      if (msg) { msg.textContent = '✓ सब्स्क्राइब भयो! धन्यवाद।'; msg.style.color = '#1e8449' }
       localStorage.setItem('wn:subscriber', email)
     })
   }
 
-  // Search
-  const searchInput = document.getElementById('pubSearch')
-  if (searchInput) {
-    searchInput.addEventListener('input', (e) => {
-      const q = e.target.value.toLowerCase()
-      document.querySelectorAll('.pubsite-lead, .pubsite-card').forEach(card => {
-        const text = card.textContent.toLowerCase()
-        card.style.display = text.includes(q) ? '' : 'none'
-      })
+  // Search + beat filter (combined)
+  let activeBeat = 'all'
+  const applyFilter = () => {
+    const q = (document.getElementById('pubSearch')?.value || '').toLowerCase().trim()
+    document.querySelectorAll('.pubsite-lead, .pubsite-card, .pubsite-side-item').forEach(card => {
+      const beat = card.dataset.beat || ''
+      const matchBeat = activeBeat === 'all' || beat === activeBeat
+      const matchSearch = !q || card.textContent.toLowerCase().includes(q)
+      card.style.display = (matchBeat && matchSearch) ? '' : 'none'
     })
   }
+  const searchInput = document.getElementById('pubSearch')
+  if (searchInput) searchInput.addEventListener('input', applyFilter)
 
-  // Beat filter
-  document.querySelectorAll('.pubsite-nav a').forEach(a => {
+  document.querySelectorAll('.pubsite-navlink').forEach(a => {
     a.addEventListener('click', (e) => {
       e.preventDefault()
-      const beat = a.dataset.beat
-      document.querySelectorAll('.pubsite-nav a').forEach(x => x.classList.remove('on'))
+      activeBeat = a.dataset.beat
+      document.querySelectorAll('.pubsite-navlink').forEach(x => x.classList.remove('on'))
       a.classList.add('on')
-      const q = document.getElementById('pubSearch')?.value?.toLowerCase() || ''
-      document.querySelectorAll('.pubsite-lead, .pubsite-card').forEach(card => {
-        const matchBeat = beat === 'all' || card.dataset.beat === beat
-        const matchSearch = !q || card.textContent.toLowerCase().includes(q)
-        card.style.display = (matchBeat && matchSearch) ? '' : 'none'
-      })
+      applyFilter()
     })
   })
 
-  // Read more buttons
+  // Read more
   document.querySelectorAll('.pubsite-readmore').forEach(btn => {
     btn.addEventListener('click', (e) => {
       e.stopPropagation()
-      const id = btn.dataset.id
-      const story = STORIES.find(s => s.id === id)
+      const story = STORIES.find(s => s.id === btn.dataset.id)
       if (story) openReader(story)
     })
   })
 
-  // Card click also opens reader
-  document.querySelectorAll('.pubsite-lead, .pubsite-card').forEach(card => {
+  // Listen buttons (summary)
+  document.querySelectorAll('[data-speak]').forEach(btn => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation()
+      const story = STORIES.find(s => s.id === btn.dataset.speak)
+      if (story) speak(summaryFor(story), story.t)
+    })
+  })
+
+  // Card / lead click opens reader
+  document.querySelectorAll('.pubsite-lead, .pubsite-card, .pubsite-side-item').forEach(card => {
     card.style.cursor = 'pointer'
     card.addEventListener('click', (e) => {
       if (e.target.closest('a, button')) return
-      const id = card.dataset.id
-      const story = STORIES.find(s => s.id === id)
+      const story = STORIES.find(s => s.id === card.dataset.id)
       if (story) openReader(story)
     })
   })
