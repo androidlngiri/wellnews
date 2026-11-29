@@ -239,19 +239,12 @@ async function postToFacebook(env, post, cfg) {
   const { pageId, token } = facebookConfig(env)
   const site = String(required(cfg, 'siteUrl'))
 
-  let picture
-  try {
-    const pageCfg = await getConfigKey(env, 'facebookPage')
-    const cover = String(pageCfg?.coverImage || '')
-    if (cover) picture = `${site.replace(/\/$/, '')}/${cover.replace(/^\//, '')}`
-  } catch { /* कभर वैकल्पिक */ }
-
+  // picture/name/description params चाहिँ domain ownership चाहिन्छ — केवल link + message पठाउँछौँ।
   const params = new URLSearchParams({
     access_token: token,
     link: site,
     message: fbMessage(post, cfg)
   })
-  if (picture) params.set('picture', picture)
 
   const r = await fetch(`https://graph.facebook.com/${encodeURIComponent(pageId)}/feed?${params}`, {
     method: 'POST', signal: AbortSignal.timeout(30_000)
