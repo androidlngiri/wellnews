@@ -55,6 +55,95 @@ function summaryFor(s, max = 480) {
   return out || body.slice(0, max)
 }
 
+// ---------- अडियो बुलेटिन (फटाफट / बिहान / साँझ) ----------
+let DIGESTS = []
+const digestById = Object.create(null)
+const DIGEST_LABELS = { fatafat: 'फटाफट', morning: 'बिहानको सारांश', evening: 'साँझको सारांश' }
+const digestSlotHtml = () => '<div id="digestSlot" class="pubsite-digest-slot" aria-live="polite"></div>'
+
+function digestIsFresh(d) {
+  const t = Date.parse(d?.created_at || '')
+  return Number.isFinite(t) && Date.now() - t < 45 * 60_000
+}
+
+function fatafatBlock(d) {
+  const headlines = (d.headlines || []).slice(0, 5)
+  const dur = fmtTime(d.duration_seconds)
+  return `
+    <section class="pubsite-fatafat ${digestIsFresh(d) ? 'fresh' : ''}">
+      <div class="pubsite-fatafat-head">
+        <span class="pubsite-fatafat-mark">${digestIsFresh(d) ? '● नयाँ' : '◆'}</span>
+        <div class="pubsite-fatafat-title">
+          <b>न्युज फटाफट</b>
+          <span>${esc(publishedStr({ pub: d.created_at }))} · ${toNepaliDigits(d.headline_count || headlines.length)} समाचार</span>
+        </div>
+        <button class="pubsite-fatafat-play" data-digest="${esc(d.id)}">▶ ${dur} सुन्नुहोस्</button>
+      </div>
+      ${headlines.length ? `
+      <ol class="pubsite-fatafat-list">
+        ${headlines.map((h, i) => `<li><span>${toNepaliDigits(i + 1)}</span>${esc(h)}</li>`).join('')}
+      </ol>` : ''}
+    </section>
+  `
+}
+
+function dailyDigestCard(d) {
+  const label = DIGEST_LABELS[d.kind] || 'सारांश'
+  const icon = d.kind === 'morning' ? '🌅' : '🌇'
+  const dur = fmtTime(d.duration_seconds)
+  return `
+    <article class="pubsite-digest-card">
+      <div class="pubsite-digest-icon">${icon}</div>
+      <div class="pubsite-digest-body">
+        <span class="pubsite-kicker">${esc(label)}</span>
+        <h3>${esc(d.title || label)} · ${esc(publishedStr({ pub: d.created_at }))}</h3>
+        <p>${toNepaliDigits(d.headline_count || (d.headlines || []).length)} समाचार · ${dur}</p>
+        <div class="pubsite-digest-actions">
+          <button class="pubsite-digest-play" data-digest="${esc(d.id)}">▶ सुन्नुहोस्</button>
+          <a class="pubsite-digest-dl" href="${esc(d.audio_url)}" download>↓ MP3</a>
+        </div>
+      </div>
+    </article>
+  `
+}
+
+function fillDigests() {
+  const slot = document.getElementById('digestSlot')
+  if (!slot) return
+  const fatafat = DIGESTS.find(d => d.kind === 'fatafat')
+  const daily = DIGESTS.filter(d => d.kind === 'morning' || d.kind === 'evening').slice(0, 2)
+  if (!fatafat && !daily.length) { slot.innerHTML = ''; return }
+  slot.innerHTML = `
+    ${fatafat ? fatafatBlock(fatafat) : ''}
+    ${daily.length ? `
+      <section class="pubsite-daily-digests">
+        <div class="pubsite-daily-head"><h2>दैनिक सारांश</h2><span>५ मिनेटमा आजका मुख्य समाचार</span></div>
+        <div class="pubsite-digest-grid">${daily.map(dailyDigestCard).join('')}</div>
+      </section>` : ''}
+  `
+  slot.querySelectorAll('[data-digest]').forEach(btn => {
+    btn.addEventListener('click', e => {
+      e.stopPropagation()
+      const d = digestById[btn.dataset.digest]
+      if (d) playDigest(d)
+    })
+  })
+}
+
+async function loadDigests() {
+  try {
+    const r = await fetch('/api/digest?limit=12', { cache: 'no-store' })
+    if (!r.ok) throw new Error('digest ' + r.status)
+    const j = await r.json()
+    DIGESTS = Array.isArray(j.digests) ? j.digests : []
+    Object.keys(digestById).forEach(k => delete digestById[k])
+    DIGESTS.forEach(d => { digestById[d.id] = d })
+  } catch {
+    DIGESTS = []
+  }
+  fillDigests()
+}
+
 // ---------- Text-to-Speech (नेपाली neural — Edge TTS via /api/tts) ----------
 let browserVoice = null
 function pickBrowserVoice() {
@@ -100,23 +189,44 @@ function ensureTtsBar() {
   ttsBar = document.createElement('div')
   ttsBar.className = 'pubsite-ttsbar'
   ttsBar.innerHTML = `
-    <div class="pubsite-ttsbar-icon">🔊</div>
+    <div class="pubsite-ttsbar-art">🎧</div>
     <div class="pubsite-ttsbar-info">
-      <b class="pubsite-ttsbar-title">समाचार सुनिँदैछ…</b>
-      <span class="pubsite-ttsbar-sub">वेलन्युज आवाज</span>
+      <div class="pubsite-ttsbar-line">
+        <b class="pubsite-ttsbar-title">समाचार सुनिँदैछ…</b>
+        <span class="pubsite-ttsbar-badge" hidden></span>
+      </div>
+      <div class="pubsite-ttsbar-progress"><i class="pubsite-ttsbar-fill"></i></div>
+      <div class="pubsite-ttsbar-meta">
+        <span class="pubsite-ttsbar-time">०:०० / ०:००</span>
+        <span class="pubsite-ttsbar-sub">वेलन्युज आवाज</span>
+      </div>
     </div>
     <div class="pubsite-ttsbar-controls">
-      <button class="pubsite-ttsbar-btn" data-tts="toggle" title="रोक्नुहोस् / जारी राख्नुहोस्">⏸</button>
-      <button class="pubsite-ttsbar-btn" data-tts="stop" title="बन्द गर्नुहोस्">⏹</button>
+      <button class="pubsite-ttsbar-btn sm" data-tts="back" title="१० सेकेन्ड पछाडि">↺</button>
+      <button class="pubsite-ttsbar-btn" data-tts="toggle" title="बजाउनुहोस् / रोक्नुहोस्">▶</button>
+      <button class="pubsite-ttsbar-btn sm" data-tts="forward" title="१० सेकेन्ड अगाडि">↻</button>
+      <button class="pubsite-ttsbar-btn txt" data-tts="speed" title="गति">१×</button>
+      <button class="pubsite-ttsbar-btn txt" data-tts="transcript" title="लिखित पाठ">पाठ</button>
+      <a class="pubsite-ttsbar-btn" data-tts="download" href="#" download title="डाउनलोड" hidden>↓</a>
+      <button class="pubsite-ttsbar-btn sm" data-tts="stop" title="बन्द गर्नुहोस्">✕</button>
     </div>
   `
   document.body.appendChild(ttsBar)
   ttsBar.querySelector('[data-tts="toggle"]').addEventListener('click', togglePlayback)
+  ttsBar.querySelector('[data-tts="back"]').addEventListener('click', () => skip(-10))
+  ttsBar.querySelector('[data-tts="forward"]').addEventListener('click', () => skip(10))
+  ttsBar.querySelector('[data-tts="speed"]').addEventListener('click', cycleSpeed)
+  ttsBar.querySelector('[data-tts="transcript"]').addEventListener('click', toggleTranscript)
   ttsBar.querySelector('[data-tts="stop"]').addEventListener('click', stopTts)
   return ttsBar
 }
 
-function setBar({ on, title, sub, toggle }) {
+const fmtTime = sec => {
+  const s = Math.max(0, Math.floor(Number(sec) || 0))
+  return `${toNepaliDigits(Math.floor(s / 60))}:${toNepaliDigits(String(s % 60).padStart(2, '0'))}`
+}
+
+function setBar({ on, title, sub, toggle, badge, progress, time, download }) {
   const bar = ensureTtsBar()
   if (typeof on === 'boolean') bar.classList.toggle('on', on)
   const t = bar.querySelector('.pubsite-ttsbar-title')
@@ -125,11 +235,29 @@ function setBar({ on, title, sub, toggle }) {
   if (title != null) t.textContent = title
   if (sub != null) s.textContent = sub
   if (toggle != null) { b.textContent = toggle; b.disabled = toggle === '⏳' }
+
+  const badgeEl = bar.querySelector('.pubsite-ttsbar-badge')
+  if (badge != null) {
+    badgeEl.textContent = badge
+    badgeEl.hidden = !badge
+  }
+  const fill = bar.querySelector('.pubsite-ttsbar-fill')
+  if (progress != null) {
+    fill.style.width = `${Math.max(0, Math.min(1, progress)) * 100}%`
+    bar.classList.remove('waiting')
+  } else if (progress === null) {
+    fill.style.width = '0%'
+    bar.classList.add('waiting')
+  }
+  if (time != null) bar.querySelector('.pubsite-ttsbar-time').textContent = time
+  const dl = bar.querySelector('[data-tts="download"]')
+  if (download) { dl.href = download; dl.hidden = false }
+  else { dl.removeAttribute('href'); dl.hidden = true }
 }
 
 function togglePlayback() {
   const btn = ttsBar?.querySelector('[data-tts="toggle"]')
-  if (ttsMode === 'audio' && audioEl) {
+  if ((ttsMode === 'audio' || ttsMode === 'digest') && audioEl) {
     if (audioEl.paused) { audioEl.play().catch(() => {}); if (btn) btn.textContent = '⏸' }
     else { audioEl.pause(); if (btn) btn.textContent = '▶' }
     return
@@ -140,15 +268,41 @@ function togglePlayback() {
   }
 }
 
+function skip(seconds) {
+  if (!audioEl) return
+  if ((ttsMode === 'audio' || ttsMode === 'digest') && Number.isFinite(audioEl.duration)) {
+    audioEl.currentTime = Math.max(0, Math.min(audioEl.duration, audioEl.currentTime + seconds))
+  }
+}
+
+const SPEEDS = [1, 1.25, 1.5]
+let speedIndex = 0
+function cycleSpeed() {
+  speedIndex = (speedIndex + 1) % SPEEDS.length
+  const rate = SPEEDS[speedIndex]
+  if (audioEl) audioEl.playbackRate = rate
+  const btn = ttsBar?.querySelector('[data-tts="speed"]')
+  if (btn) btn.textContent = `${toNepaliDigits(String(rate))}×`
+}
+
 function stopTts() {
   if (audioEl) { try { audioEl.pause() } catch { /* ignore */ } audioEl = null }
   if (audioUrl) { try { URL.revokeObjectURL(audioUrl) } catch { /* ignore */ } audioUrl = null }
   if ('speechSynthesis' in window) window.speechSynthesis.cancel()
   ttsMode = null
+  closeTranscript()
   if (ttsBar) {
-    ttsBar.classList.remove('on')
+    ttsBar.classList.remove('on', 'waiting')
+    ttsBar.querySelector('.pubsite-ttsbar-fill').style.width = '0%'
+    ttsBar.querySelector('.pubsite-ttsbar-time').textContent = '०:०० / ०:००'
+    const badge = ttsBar.querySelector('.pubsite-ttsbar-badge')
+    badge.hidden = true
+    badge.textContent = ''
     const b = ttsBar.querySelector('[data-tts="toggle"]')
-    if (b) { b.textContent = '⏸'; b.disabled = false }
+    if (b) { b.textContent = '▶'; b.disabled = false }
+    const dl = ttsBar.querySelector('[data-tts="download"]')
+    dl.hidden = true
+    dl.removeAttribute('href')
   }
 }
 
@@ -159,7 +313,10 @@ function browserSpeak(text, title) {
   }
   window.speechSynthesis.cancel()
   ttsMode = 'browser'
-  setBar({ on: true, title: title || 'समाचार', sub: 'ब्राउजर आवाज (fallback)', toggle: '⏸' })
+  setBar({
+    on: true, title: title || 'समाचार', sub: 'ब्राउजर आवाज (fallback)',
+    badge: 'ब्राउजर आवाज', progress: null, time: '— / —', toggle: '⏸'
+  })
   const u = new SpeechSynthesisUtterance(text)
   const v = browserVoice || pickBrowserVoice()
   if (v) u.voice = v
@@ -170,6 +327,64 @@ function browserSpeak(text, title) {
   u.onerror = () => { if (ttsMode === 'browser') { ttsMode = null; if (ttsBar) ttsBar.classList.remove('on') } }
   window.speechSynthesis.speak(u)
   return true
+}
+
+// ---------- लिखित पाठ (transcript) ----------
+let transcriptPanel = null
+let transcriptText = ''
+let transcriptTitle = ''
+let transcriptSpans = []
+
+function ensureTranscriptPanel() {
+  if (transcriptPanel) return transcriptPanel
+  transcriptPanel = document.createElement('div')
+  transcriptPanel.className = 'pubsite-transcript'
+  transcriptPanel.innerHTML = `
+    <div class="pubsite-transcript-head">
+      <b class="pubsite-transcript-title"></b>
+      <button class="pubsite-transcript-close" title="बन्द">✕</button>
+    </div>
+    <div class="pubsite-transcript-body"></div>
+  `
+  document.body.appendChild(transcriptPanel)
+  transcriptPanel.querySelector('.pubsite-transcript-close').addEventListener('click', closeTranscript)
+  return transcriptPanel
+}
+
+function setTranscript(text, title) {
+  transcriptText = String(text || '')
+  transcriptTitle = String(title || 'समाचार')
+  transcriptSpans = []
+  if (transcriptPanel) transcriptPanel.classList.remove('on')
+}
+
+function renderTranscript() {
+  const panel = ensureTranscriptPanel()
+  panel.querySelector('.pubsite-transcript-title').textContent = transcriptTitle
+  const body = panel.querySelector('.pubsite-transcript-body')
+  const sentences = transcriptText.split(/(?<=[।?!])\s+/).filter(Boolean)
+  body.innerHTML = sentences.map(s => `<span class="pubsite-transcript-sent">${esc(s)}</span>`).join(' ')
+  transcriptSpans = [...body.querySelectorAll('.pubsite-transcript-sent')]
+  panel.classList.add('on')
+  const btn = ttsBar?.querySelector('[data-tts="transcript"]')
+  if (btn) btn.classList.add('on')
+}
+
+function toggleTranscript() {
+  if (!transcriptPanel || !transcriptPanel.classList.contains('on')) renderTranscript()
+  else closeTranscript()
+}
+
+function closeTranscript() {
+  if (transcriptPanel) transcriptPanel.classList.remove('on')
+  const btn = ttsBar?.querySelector('[data-tts="transcript"]')
+  if (btn) btn.classList.remove('on')
+}
+
+function highlightTranscript(progress = 0) {
+  if (!transcriptSpans.length || !transcriptPanel?.classList.contains('on')) return
+  const idx = Math.min(transcriptSpans.length - 1, Math.max(0, Math.floor(progress * transcriptSpans.length)))
+  transcriptSpans.forEach((el, i) => el.classList.toggle('on', i === idx))
 }
 
 const MOOD_LABELS = { anchor: 'समाचार वाचक', excited: 'उत्साहित', serious: 'गम्भीर' }
@@ -183,8 +398,12 @@ async function speak(text, title, moodOverride) {
     on: true,
     title: title || 'समाचार',
     sub: `${label} · ${voice === 'male' ? 'पुरुष' : 'महिला'} आवाज तयार हुँदैछ…`,
+    badge: 'समाचार',
+    progress: null,
+    time: '०:०० / ०:००',
     toggle: '⏳'
   })
+  setTranscript(`${title || 'समाचार'}। ${text}`, title)
   try {
     const ck = audioCacheKey(text, voice, mood)
     let blob = audioCache.get(ck)
@@ -202,14 +421,67 @@ async function speak(text, title, moodOverride) {
     }
     audioUrl = URL.createObjectURL(blob)
     audioEl = new Audio(audioUrl)
+    audioEl.playbackRate = SPEEDS[speedIndex]
     ttsMode = 'audio'
-    audioEl.onended = () => { if (ttsMode === 'audio') { ttsMode = null; if (ttsBar) ttsBar.classList.remove('on') } }
+    audioEl.onended = () => {
+      if (ttsMode === 'audio') { ttsMode = null; if (ttsBar) ttsBar.classList.remove('on') }
+    }
+    audioEl.ontimeupdate = () => {
+      const dur = audioEl.duration || 0
+      setBar({
+        progress: dur ? audioEl.currentTime / dur : 0,
+        time: `${fmtTime(audioEl.currentTime)} / ${fmtTime(dur)}`
+      })
+      highlightTranscript(dur ? audioEl.currentTime / dur : 0)
+    }
     audioEl.onerror = () => browserSpeak(text, title)
     setBar({ sub: `${label} · ${voice === 'male' ? 'पुरुष' : 'महिला'} आवाज · वेलन्युज`, toggle: '⏸' })
     await audioEl.play()
   } catch (e) {
     // server TTS उपलब्ध भएन → ब्राउजर आवाजमा fallback
     browserSpeak(text, title)
+  }
+}
+
+/** पहिले नै तयार गरिएको MP3 बुलेटिन बजाउँछ */
+async function playDigest(digest) {
+  stopTts()
+  const script = String(digest.script || (digest.headlines || []).join('। ') || digest.title || '')
+  const dur = Number(digest.duration_seconds) || 0
+  ttsMode = 'digest'
+  setBar({
+    on: true,
+    title: digest.title || 'वेलन्युज बुलेटिन',
+    sub: `${toNepaliDigits(digest.headline_count || (digest.headlines || []).length || 0)} समाचार · वेलन्युज`,
+    badge: digest.kind === 'fatafat' ? 'फटाफट' : 'सारांश',
+    progress: null,
+    time: `०:०० / ${fmtTime(dur)}`,
+    download: digest.audio_url,
+    toggle: '⏳'
+  })
+  setTranscript(script, digest.title)
+  audioEl = new Audio(digest.audio_url)
+  audioEl.preload = 'metadata'
+  audioEl.playbackRate = SPEEDS[speedIndex]
+  audioEl.onloadedmetadata = () => {
+    const d = Number.isFinite(audioEl.duration) ? audioEl.duration : dur
+    setBar({ time: `०:०० / ${fmtTime(d)}` })
+  }
+  audioEl.ontimeupdate = () => {
+    const d = Number.isFinite(audioEl.duration) ? audioEl.duration : dur
+    const p = d ? audioEl.currentTime / d : 0
+    setBar({ progress: p, time: `${fmtTime(audioEl.currentTime)} / ${fmtTime(d)}` })
+    highlightTranscript(p)
+  }
+  audioEl.onended = () => {
+    if (ttsMode === 'digest') { ttsMode = null; setBar({ on: false, toggle: '▶' }) }
+  }
+  audioEl.onerror = () => { audioEl = null; browserSpeak(script, digest.title) }
+  try {
+    await audioEl.play()
+    setBar({ toggle: '⏸' })
+  } catch {
+    setBar({ toggle: '▶' })
   }
 }
 
@@ -435,6 +707,7 @@ export function renderPublicSite() {
     <div class="pubsite">
       ${header(beats, 'all')}
       <main class="pubsite-main">
+        ${digestSlotHtml()}
         <section class="pubsite-hero">
           ${leadBlock(lead)}
           <aside class="pubsite-sidebar">
@@ -478,6 +751,7 @@ function renderWelcome(beats = []) {
     <div class="pubsite">
       ${header(beats, 'all')}
       <main class="pubsite-main">
+        ${digestSlotHtml()}
         <div class="pubsite-welcome">
           <div class="pubsite-welcome-hero">
             <span class="pubsite-kicker">नयाँ पुस्ताको समाचार एजेन्सी</span>
@@ -587,6 +861,9 @@ export function mountPublicSite() {
       if (story) openReader(story)
     })
   })
+
+  // अडियो बुलेटिन लोड गर्छ (फटाफट + बिहान/साँझ)
+  loadDigests()
 }
 
 // Auto-refresh when stories change
@@ -601,4 +878,20 @@ if (!window.__pubsiteWired) {
       window.scrollTo(0, scrollY)
     }
   })
+}
+
+// अडियो सर्टकट र हल्का अद्यावधिक
+if (!window.__wnAudioWired) {
+  window.__wnAudioWired = true
+  document.addEventListener('keydown', e => {
+    if (!ttsBar?.classList.contains('on')) return
+    if (/^(INPUT|TEXTAREA|SELECT)$/.test(e.target?.tagName || '')) return
+    if (e.code === 'Space') { e.preventDefault(); togglePlayback() }
+    else if (e.key === 'ArrowLeft') { e.preventDefault(); skip(-10) }
+    else if (e.key === 'ArrowRight') { e.preventDefault(); skip(10) }
+    else if (e.key === 'Escape') stopTts()
+  })
+  setInterval(() => {
+    if (document.querySelector('.pubsite')) loadDigests()
+  }, 5 * 60_000)
 }

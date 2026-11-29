@@ -455,16 +455,66 @@ nav{display:flex;flex-direction:column;gap:2px;margin-top:2px}
 .pubsite-action-btn{padding:9px 15px;border-radius:8px;border:1px solid #dcd8cf;background:#f7f5f0;color:#2b2f36;font-size:14px;text-decoration:none;cursor:pointer;font-family:inherit;transition:.15s;display:inline-flex;align-items:center;gap:5px}
 .pubsite-action-btn:hover{border-color:#b3172b;color:#b3172b}
 
-/* TTS floating bar */
-.pubsite-ttsbar{position:fixed;left:50%;bottom:-90px;transform:translateX(-50%);z-index:1100;display:flex;align-items:center;gap:14px;background:#16181c;color:#fff;padding:12px 18px;border-radius:14px;box-shadow:0 18px 50px -12px rgba(0,0,0,.6);transition:bottom .3s cubic-bezier(.2,.8,.2,1);max-width:92vw}
-.pubsite-ttsbar.on{bottom:22px}
-.pubsite-ttsbar-icon{font-size:22px}
-.pubsite-ttsbar-info{display:flex;flex-direction:column;min-width:0}
-.pubsite-ttsbar-title{font-size:14px;font-weight:600;max-width:46vw;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.pubsite-ttsbar-sub{font-size:12px;color:#a9a49b}
-.pubsite-ttsbar-controls{display:flex;gap:8px;margin-left:auto}
-.pubsite-ttsbar-btn{width:38px;height:38px;border-radius:50%;border:1px solid #3a3f47;background:#22262d;color:#fff;font-size:15px;cursor:pointer;display:flex;align-items:center;justify-content:center;transition:.15s}
+/* अडियो डक + लिखित पाठ */
+.pubsite-ttsbar{position:fixed;left:50%;bottom:-140px;transform:translateX(-50%);z-index:1100;display:flex;align-items:center;gap:13px;background:#16181c;color:#fff;padding:12px 16px;border-radius:16px;box-shadow:0 18px 50px -12px rgba(0,0,0,.65);transition:bottom .3s cubic-bezier(.2,.8,.2,1);width:min(860px,94vw)}
+.pubsite-ttsbar.on{bottom:18px}
+.pubsite-ttsbar-art{font-size:22px;line-height:1;flex:none}
+.pubsite-ttsbar-info{flex:1;min-width:0;display:flex;flex-direction:column;gap:5px}
+.pubsite-ttsbar-line{display:flex;align-items:center;gap:8px;min-width:0}
+.pubsite-ttsbar-title{font-size:14px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+.pubsite-ttsbar-badge{flex:none;font-size:11px;font-weight:700;color:#fff;background:#b3172b;border-radius:99px;padding:3px 9px}
+.pubsite-ttsbar-badge[hidden]{display:none}
+.pubsite-ttsbar-progress{height:4px;background:#343942;border-radius:99px;overflow:hidden}
+.pubsite-ttsbar-fill{display:block;height:100%;width:0;background:linear-gradient(90deg,#e0384a,#f47c8b);transition:width .2s linear}
+.pubsite-ttsbar.waiting .pubsite-ttsbar-fill{width:35%!important;animation:wnLoad 1.2s infinite ease-in-out}
+@keyframes wnLoad{0%{opacity:.3}50%{opacity:1}100%{opacity:.3}}
+.pubsite-ttsbar-meta{display:flex;justify-content:space-between;gap:12px;font-size:11.5px;color:#a9a49b}
+.pubsite-ttsbar-time{flex:none;font-variant-numeric:tabular-nums}
+.pubsite-ttsbar-sub{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.pubsite-ttsbar-controls{display:flex;align-items:center;gap:6px;flex:none}
+.pubsite-ttsbar-btn{width:38px;height:38px;border-radius:50%;border:1px solid #3a3f47;background:#22262d;color:#fff;font-size:15px;cursor:pointer;display:flex;align-items:center;justify-content:center;transition:.15s;text-decoration:none;flex:none}
+.pubsite-ttsbar-btn.sm{width:30px;height:30px;font-size:13px}
+.pubsite-ttsbar-btn.txt{width:auto;padding:0 10px;font-size:13px;border-radius:19px}
+.pubsite-ttsbar-btn.on{background:#b3172b;border-color:#b3172b}
+.pubsite-ttsbar-btn[hidden]{display:none}
 .pubsite-ttsbar-btn:hover{background:#b3172b;border-color:#b3172b}
+
+.pubsite-transcript{position:fixed;left:50%;bottom:-70vh;transform:translateX(-50%);z-index:1099;width:min(860px,94vw);max-height:60vh;background:#fbf8f2;color:#262a30;border-radius:16px 16px 0 0;box-shadow:0 -14px 50px -14px rgba(0,0,0,.45);transition:bottom .3s cubic-bezier(.2,.8,.2,1);display:flex;flex-direction:column;font-family:"Noto Sans Devanagari",Mukta,"Nirmala UI",sans-serif}
+.pubsite-transcript.on{bottom:92px}
+.pubsite-transcript-head{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:14px 20px;border-bottom:1px solid #e3e0d8}
+.pubsite-transcript-head b{font-size:15px;color:#16181c}
+.pubsite-transcript-close{width:30px;height:30px;border-radius:8px;border:1px solid #dcd8cf;background:#fff;color:#5b6270;cursor:pointer}
+.pubsite-transcript-body{padding:16px 20px 24px;overflow-y:auto;font-size:17.5px;line-height:1.9}
+.pubsite-transcript-sent{padding:2px 4px;border-radius:5px;transition:.15s}
+.pubsite-transcript-sent.on{background:#ffe9ec;color:#9d1224;box-shadow:inset 0 -2px #e0384a}
+
+/* अडियो बुलेटिन */
+.pubsite-digest-slot:empty{display:none}
+.pubsite-fatafat{margin:0 0 30px;background:#1b1e23;color:#f3f0e9;border-radius:12px;padding:18px 20px;border-left:5px solid #e0384a;box-shadow:0 12px 30px -18px rgba(0,0,0,.6)}
+.pubsite-fatafat-head{display:flex;align-items:center;gap:14px;flex-wrap:wrap}
+.pubsite-fatafat-mark{font-size:12px;font-weight:700;color:#ff8c9a;letter-spacing:.4px;flex:none}
+.pubsite-fatafat.fresh .pubsite-fatafat-mark{animation:pubPulse 1.9s infinite}
+.pubsite-fatafat-title{display:flex;flex-direction:column;gap:2px;flex:1;min-width:160px}
+.pubsite-fatafat-title b{font-family:var(--p-serif);font-size:21px;color:#fff}
+.pubsite-fatafat-title span{font-size:13px;color:#a9a49b}
+.pubsite-fatafat-play{padding:10px 16px;border:0;border-radius:8px;background:#e0384a;color:#fff;font-size:14.5px;font-weight:700;cursor:pointer;font-family:var(--p-sans);transition:.15s}
+.pubsite-fatafat-play:hover{filter:brightness(1.08)}
+.pubsite-fatafat-list{margin:14px 0 0;padding:12px 0 0;border-top:1px solid #343942;list-style:none;display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:8px 20px}
+.pubsite-fatafat-list li{font-size:15px;line-height:1.5;color:#dcd8cf;display:flex;gap:9px}
+.pubsite-fatafat-list span{color:#ff8c9a;font-weight:700;flex:none}
+.pubsite-daily-digests{margin:0 0 30px}
+.pubsite-daily-head{display:flex;align-items:baseline;gap:12px;border-bottom:2px solid var(--p-ink);padding-bottom:10px;margin-bottom:16px}
+.pubsite-daily-head h2{font-family:var(--p-serif);font-size:23px;margin:0;color:var(--p-ink)}
+.pubsite-daily-head span{font-size:14px;color:var(--p-muted)}
+.pubsite-digest-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:18px}
+.pubsite-digest-card{display:flex;gap:16px;background:var(--p-surface);border:1px solid var(--p-line);border-radius:12px;padding:20px}
+.pubsite-digest-icon{font-size:32px;line-height:1;flex:none}
+.pubsite-digest-body{min-width:0}
+.pubsite-digest-body h3{font-family:var(--p-serif);font-size:19px;margin:5px 0 6px;color:var(--p-ink)}
+.pubsite-digest-body p{font-size:14px;color:var(--p-muted);margin:0 0 12px}
+.pubsite-digest-actions{display:flex;gap:9px;flex-wrap:wrap}
+.pubsite-digest-play,.pubsite-digest-dl{padding:8px 14px;border-radius:8px;border:1px solid var(--p-line-2);background:#fff;color:var(--p-accent);font-size:14px;font-weight:600;text-decoration:none;cursor:pointer;font-family:var(--p-sans)}
+.pubsite-digest-play{background:var(--p-accent);border-color:var(--p-accent);color:#fff}
 
 @media (max-width:980px){
   .pubsite-hero{grid-template-columns:1fr;gap:28px}
@@ -486,7 +536,14 @@ nav{display:flex;flex-direction:column;gap:2px;margin-top:2px}
   .pubsite-footer-inner{grid-template-columns:1fr}
   .pubsite-subscribe{flex-direction:column;width:100%}
   .pubsite-subscribe input{min-width:0;width:100%}
-  .pubsite-ttsbar-title{max-width:52vw}
+  .pubsite-ttsbar{width:96vw;padding:10px 12px;gap:9px}
+  .pubsite-ttsbar-btn.sm{display:none}
+  .pubsite-ttsbar-art{display:none}
+  .pubsite-transcript.on{bottom:84px}
+  .pubsite-transcript-body{font-size:16px;padding:14px 16px 20px}
+  .pubsite-fatafat-list{grid-template-columns:1fr}
+  .pubsite-digest-card{padding:16px;gap:12px}
+  .pubsite-daily-head{flex-direction:column;gap:4px}
 }
 
 

@@ -1,30 +1,7 @@
 // WellNews — 24/7 autonomous pipeline (Vercel serverless)
-// GitHub Actions बाट हर १५ मिनेटमा POST /api/pipeline कल हुन्छ।
+// Supabase pg_cron बाट हर १५ मिनेटमा POST /api/pipeline कल हुन्छ।
 import { runPipeline, pipelineStatus } from '../pipeline-core.js'
-
-async function authorised(req, env) {
-  const secret = env.CRON_SECRET
-  const header = req.headers?.authorization || req.headers?.Authorization || ''
-  const provided = String(header).replace(/^Bearer\s+/i, '').trim()
-    || String(req.headers?.['x-cron-secret'] || '').trim()
-  if (!secret) return true // local / unprotected dev
-  if (provided === secret) return true
-
-  // लगइन गरेको एडमिनले पनि ड्यासबोर्डबाट म्यानुअल्ली चलाउन सक्छ
-  if (provided.startsWith('eyJ')) {
-    try {
-      const url = (env.SUPABASE_URL || env.VITE_SUPABASE_URL || '').replace(/\/$/, '')
-      const anon = env.SUPABASE_ANON_KEY || env.VITE_SUPABASE_ANON_KEY
-      if (!url || !anon) return false
-      const r = await fetch(`${url}/auth/v1/user`, {
-        headers: { apikey: anon, authorization: `Bearer ${provided}` },
-        signal: AbortSignal.timeout(8000)
-      })
-      return r.ok
-    } catch { return false }
-  }
-  return false
-}
+import { authorised } from '../server-auth.js'
 
 export default async function handler(req, res) {
   res.setHeader('content-type', 'application/json; charset=utf-8')

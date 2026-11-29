@@ -127,14 +127,14 @@ async function fetchFeeds(perFeed, log) {
 
 /* ---------------- Supabase REST (service role) ---------------- */
 
-function dbConfig(env) {
+export function dbConfig(env) {
   const url = (env.SUPABASE_URL || env.VITE_SUPABASE_URL || '').replace(/\/$/, '')
   const key = env.SUPABASE_SERVICE_ROLE_KEY || env.SUPABASE_SECRET_KEY || ''
   if (!url || !key) throw new Error('SUPABASE_SERVICE_ROLE_key सेट गरिएको छैन')
   return { url, key }
 }
 
-async function dbFetch(db, table, { method = 'GET', query = '', body, prefer } = {}) {
+export async function dbFetch(db, table, { method = 'GET', query = '', body, prefer } = {}) {
   const r = await fetch(`${db.url}/rest/v1/${table}${query}`, {
     method,
     headers: {
@@ -160,7 +160,7 @@ const MODELS = {
   openai: 'gpt-4o-mini'
 }
 
-function llmChain(env) {
+export function llmChain(env) {
   const creds = {
     groq: env.GROQ_API_KEY,
     gemini: env.GEMINI_API_KEY || env.GOOGLE_API_KEY,
@@ -215,7 +215,7 @@ async function llmCall(cfg, system, prompt, maxTokens = 2200, temperature = 0.55
   return text
 }
 
-async function generate(chain, system, prompt, log) {
+export async function generate(chain, system, prompt, log) {
   let last
   for (const cfg of chain) {
     try {
@@ -245,7 +245,7 @@ const NAME_FIXES = [
   [/\bHIV\b/g, 'एचआईभी']
 ]
 
-function cleanNepali(text = '') {
+export function cleanNepali(text = '') {
   let t = String(text)
     .replace(/```[\s\S]*?```/g, '')
     .replace(/\*\*([^*]+)\*\*/g, '$1').replace(/__([^_]+)__/g, '$1')
@@ -262,7 +262,7 @@ function cleanNepali(text = '') {
 }
 
 // कुनै पनि रोमन अक्षर भेटिए अंग्रेजी अंश मानिन्छ (छोटो संक्षेप GMT, UN आदि समेत)।
-function hasLatin(text = '') {
+export function hasLatin(text = '') {
   return /[A-Za-z]/.test(String(text))
 }
 

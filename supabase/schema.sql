@@ -199,3 +199,24 @@ create table if not exists pipeline_runs (
 create index if not exists idx_pipeline_runs_ran_at on pipeline_runs(ran_at desc);
 alter table pipeline_runs enable row level security;
 create policy "pipeline runs readable" on pipeline_runs for select to anon, authenticated using (true);
+
+-- अडियो बुलेटिन: फटाफट / बिहान / साँझ
+create table if not exists audio_digests (
+  id text primary key,
+  kind text not null check (kind in ('fatafat','morning','evening')),
+  title text not null,
+  script text not null,
+  audio_url text not null,
+  duration_seconds integer not null default 0,
+  story_ids text[] not null default '{}',
+  headlines text[] not null default '{}',
+  headline_count integer not null default 0,
+  engine text,
+  slot date,
+  created_at timestamptz not null default now()
+);
+create index if not exists idx_audio_digests_created on audio_digests (created_at desc);
+create unique index if not exists idx_audio_digests_kind_slot
+  on audio_digests (kind, slot) where slot is not null;
+alter table audio_digests enable row level security;
+create policy "Public read audio digests" on audio_digests for select to anon, authenticated using (true);

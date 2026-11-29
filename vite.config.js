@@ -1,5 +1,7 @@
 import { defineConfig, loadEnv } from 'vite'
 import { runPipeline, pipelineStatus } from './pipeline-core.js'
+import { generateDigest, listDigests } from './digest-core.js'
+import { authorised } from './server-auth.js'
 
 /** RSS allowlist */
 const RSS_HOSTS = [
@@ -417,21 +419,7 @@ function pipelineProxy(env) {
           return res.end(JSON.stringify({ error: 'GET, POST only' }))
         }
 
-        const secret = env.CRON_SECRET
-        const viaHeader = String(req.headers.authorization || '').replace(/^Bearer\s+/i, '').trim()
-        const viaCustom = String(req.headers['x-cron-secret'] || '').trim()
-        let allowed = !secret || viaHeader === secret || viaCustom === secret
-        if (!allowed && viaHeader.startsWith('eyJ')) {
-          try {
-            const url = (env.SUPABASE_URL || env.VITE_SUPABASE_URL || '').replace(/\/$/, '')
-            const anon = env.SUPABASE_ANON_KEY || env.VITE_SUPABASE_ANON_KEY
-            const r = await fetch(`${url}/auth/v1/user`, {
-              headers: { apikey: anon, authorization: `Bearer ${viaHeader}` },
-              signal: AbortSignal.timeout(8000)
-            })
-            allowed = r.ok
-          } catch { allowed = false }
-        }
+        const allowed = await authorised(req, env)
         if (!allowed) {
           res.statusCode = 401
           return res.end(JSON.stringify({ error: 'unauthorized' }))
@@ -452,11 +440,57 @@ function pipelineProxy(env) {
   }
 }
 
+/* ---------------- अडियो बुलेटिन (dev mirror of /api/digest) ---------------- */
+function digestProxy(env) {
+  return {
+    name: 'wn-digest-proxy',
+    configureServer(server) {
+      server.middlewares.use('/api/digest', async (req, res) => {
+        res.setHeader('content-type', 'application/json; charset=utf-8')
+        const u = new URL(req.url || '/', 'http://localhost')
+
+        if (req.method === 'GET') {
+          try {
+            const kind = u.searchParams.get('kind') || null
+            const digests = await listDigests({ env, kind, limit: u.searchParams.get('limit') || 12 })
+            return res.end(JSON.stringify({ ok: true, digests, kind, at: new Date().toISOString() }))
+          } catch (e) {
+            return res.end(JSON.stringify({ ok: false, digests: [], error: e.message }))
+          }
+        }
+        if (req.method !== 'POST') {
+          res.statusCode = 405
+          return res.end(JSON.stringify({ error: 'GET, POST only' }))
+        }
+        if (!(await authorised(req, env))) {
+          res.statusCode = 401
+          return res.end(JSON.stringify({ error: 'unauthorized' }))
+        }
+
+        let body = {}
+        try { body = JSON.parse(await readBody(req) || '{}') } catch { /* ignore */ }
+        const kind = ['fatafat', 'morning', 'evening'].includes(body.kind) ? body.kind : 'fatafat'
+        const logs = []
+        try {
+          const result = await generateDigest({
+            env, kind, force: body.force === true,
+            log: m => { logs.push(m); console.log('[digest]', m) }
+          })
+          return res.end(JSON.stringify({ ...result, logs: logs.slice(-12), at: new Date().toISOString() }))
+        } catch (e) {
+          res.statusCode = 502
+          return res.end(JSON.stringify({ ok: false, kind, error: e.message, logs, at: new Date().toISOString() }))
+        }
+      })
+    }
+  }
+}
+
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, process.cwd(), '')
 
   return {
-    plugins: [rssProxy(), llmProxy(env), ttsProxy(env), pipelineProxy(env)],
+    plugins: [rssProxy(), llmProxy(env), ttsProxy(env), pipelineProxy(env), digestProxy(env)],
     server: { port: 5173, strictPort: false },
     build: { outDir: 'dist', emptyOutDir: true }
   }
