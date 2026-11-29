@@ -14,6 +14,7 @@
     "@ffmpeg/ffmpeg": "^0.11.6",
     "@supabase/supabase-js": "^2.119.2",
     "lamejs": "^1.2.1",
-    "msedge-tts": "^2.1.1"
+    "msedge-tts": "^2.1.1",
+    "nepali-date-converter": "^3.4.2"
   }
 }

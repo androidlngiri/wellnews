@@ -7,6 +7,7 @@ import { startPilot, stopPilot, togglePilot, pilotTick, pilotState, clearPilotLo
 import { renderPublishView, mountPublishView } from './publish.js'
 import { getUser, getRole, isAdmin, login, logout, hasSupabase, initAuthUI } from './auth.js'
 import { supabase } from './supabase.js'
+import { nepaliDigits, nepaliDateFull, nepaliDateShort, nepaliClock as nptClock } from './nepali-date.js'
 
 let currentView = 'overview'
 let rosterFilter = 'all'
@@ -406,19 +407,13 @@ function renderBoard() {
 }
 
 /* ---------- server pipeline status ---------- */
-function nepaliDigits(n) { return String(n).replace(/\d/g, ch => '०१२३४५६७८९'[Number(ch)]) }
 function nepaliClock(iso) {
   if (!iso) return '—'
   const d = new Date(iso)
   if (Number.isNaN(d.getTime())) return '—'
   return `${nepaliDigits(d.getHours())}:${nepaliDigits(String(d.getMinutes()).padStart(2, '0'))}`
 }
-const NP_MONTHS = ['जनवरी', 'फेब्रुअरी', 'मार्च', 'अप्रिल', 'मे', 'जुन', 'जुलाई', 'अगस्ट', 'सेप्टेम्बर', 'अक्टोबर', 'नोभेम्बर', 'डिसेम्बर']
-function nepaliDate(iso) {
-  const d = iso ? new Date(iso) : new Date()
-  if (Number.isNaN(d.getTime())) return ''
-  return `${nepaliDigits(d.getDate())} ${NP_MONTHS[d.getMonth()]} ${nepaliDigits(d.getFullYear())}`
-}
+function nepaliDate(iso) { return nepaliDateShort(iso) }
 
 async function fillServerStatus() {
   const el = document.getElementById('serverStatus')
@@ -708,26 +703,19 @@ function startLiveFeed() {
   }, 7000)
 }
 
-/* ---------- clock & date ---------- */
+/* ---------- clock & Nepali date (real b.s., auto-refresh) ---------- */
+let lastNepaliDate = ''
 function updateClock() {
-  const el = document.getElementById('clock')
-  if (!el) return
-  const now = new Date()
-  const hh = String(now.getHours()).padStart(2,'0')
-  const mm = String(now.getMinutes()).padStart(2,'0')
-  const ss = String(now.getSeconds()).padStart(2,'0')
-  el.textContent = `${hh}:${mm}:${ss}`
+  const clock = document.getElementById('clock')
+  if (clock) clock.textContent = nptClock()
+  const dateEl = document.getElementById('nepaliDate')
+  if (dateEl) {
+    const today = nepaliDateFull()
+    if (today !== lastNepaliDate) { lastNepaliDate = today; dateEl.textContent = today }
+  }
 }
 setInterval(updateClock, 1000)
 updateClock()
-
-/* ---------- Nepali date (approx) ---------- */
-const nepaliMonths = ['बैशाख','जेठ','असार','श्रावण','भदौ','असोज','कात्तिक','मंसिर','पुष','माघ','फाल्गुन','चैत्र']
-const today = new Date()
-const npYear = 2083
-const npMonth = 8
-const npDay = 12
-document.getElementById('nepaliDate').textContent = `शनिबार, ${npDay} ${nepaliMonths[npMonth]} ${npYear}`
 
 /* ---------- init ---------- */
 function initApp() {
