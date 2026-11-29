@@ -32,7 +32,7 @@ function publishedStr(s, withDate = false) {
 }
 
 function publishedStories() { return STORIES.filter(s => s.st === 5) }
-function agentName(s) { const a = byId[s.a]; return a ? a.name : 'WellNews संवाददाता' }
+function agentName(s) { const a = byId[s.a]; return a ? a.name : 'वेलन्युज संवाददाता' }
 function readTime(s) {
   const words = s.w || ((s.body || '').split(/\s+/).filter(Boolean).length)
   return Math.max(1, Math.round(words / 180))
@@ -103,7 +103,7 @@ function ensureTtsBar() {
     <div class="pubsite-ttsbar-icon">🔊</div>
     <div class="pubsite-ttsbar-info">
       <b class="pubsite-ttsbar-title">समाचार सुनिँदैछ…</b>
-      <span class="pubsite-ttsbar-sub">WellNews आवाज</span>
+      <span class="pubsite-ttsbar-sub">वेलन्युज आवाज</span>
     </div>
     <div class="pubsite-ttsbar-controls">
       <button class="pubsite-ttsbar-btn" data-tts="toggle" title="रोक्नुहोस् / जारी राख्नुहोस्">⏸</button>
@@ -205,7 +205,7 @@ async function speak(text, title, moodOverride) {
     ttsMode = 'audio'
     audioEl.onended = () => { if (ttsMode === 'audio') { ttsMode = null; if (ttsBar) ttsBar.classList.remove('on') } }
     audioEl.onerror = () => browserSpeak(text, title)
-    setBar({ sub: `${label} · ${voice === 'male' ? 'पुरुष' : 'महिला'} आवाज · WellNews`, toggle: '⏸' })
+    setBar({ sub: `${label} · ${voice === 'male' ? 'पुरुष' : 'महिला'} आवाज · वेलन्युज`, toggle: '⏸' })
     await audioEl.play()
   } catch (e) {
     // server TTS उपलब्ध भएन → ब्राउजर आवाजमा fallback

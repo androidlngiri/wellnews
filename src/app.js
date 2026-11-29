@@ -406,12 +406,18 @@ function renderBoard() {
 }
 
 /* ---------- server pipeline status ---------- */
+function nepaliDigits(n) { return String(n).replace(/\d/g, ch => '०१२३४५६७८९'[Number(ch)]) }
 function nepaliClock(iso) {
   if (!iso) return '—'
   const d = new Date(iso)
   if (Number.isNaN(d.getTime())) return '—'
-  const nd = n => String(n).replace(/\d/g, ch => '०१२३४५६७८९'[Number(ch)])
-  return `${nd(d.getHours())}:${nd(String(d.getMinutes()).padStart(2, '0'))}`
+  return `${nepaliDigits(d.getHours())}:${nepaliDigits(String(d.getMinutes()).padStart(2, '0'))}`
+}
+const NP_MONTHS = ['जनवरी', 'फेब्रुअरी', 'मार्च', 'अप्रिल', 'मे', 'जुन', 'जुलाई', 'अगस्ट', 'सेप्टेम्बर', 'अक्टोबर', 'नोभेम्बर', 'डिसेम्बर']
+function nepaliDate(iso) {
+  const d = iso ? new Date(iso) : new Date()
+  if (Number.isNaN(d.getTime())) return ''
+  return `${nepaliDigits(d.getDate())} ${NP_MONTHS[d.getMonth()]} ${nepaliDigits(d.getFullYear())}`
 }
 
 async function fillServerStatus() {
@@ -487,9 +493,7 @@ function fillFrontPage() {
   }
 
   const lead = published[0]
-  const date = FRONT?.date || (lead
-    ? new Date(lead.pub).toLocaleDateString('ne-NP', { year: 'numeric', month: 'long', day: 'numeric' })
-    : '')
+  const date = FRONT?.date || (lead ? nepaliDate(lead.pub) : nepaliDate())
   const kicker = FRONT?.kicker || lead?.b || 'मुख्य समाचार'
   const head = FRONT?.head || lead?.t || ''
   const deck = FRONT?.deck || (lead?.desc || lead?.body || '').slice(0, 200)
