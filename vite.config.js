@@ -59,7 +59,7 @@ function rssProxy() {
 
 const DEFAULT_MODELS = {
   openai: 'gpt-4o-mini',
-  groq: 'llama-3.3-70b-versatile',
+  groq: 'openai/gpt-oss-120b',
   openrouter: 'google/gemini-3.7-flash',
   gemini: 'gemini-3.7-flash',
   ollama: 'llama3.1'
