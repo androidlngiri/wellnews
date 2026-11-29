@@ -1,10 +1,11 @@
 // WellNews — Facebook पेज प्रोफाइल app_config.facebookPage बाट लागू गर्छ (CRON_SECRET)
-// GET  → के लागू हुनेछ भनेर देखाउँछ
-// POST → About, website, cover, profile, username, CTA र परिचय पोस्ट लागू गर्छ
+// GET  → अहिलेको अवस्था र टोकन permissions देखाउँछ
+// POST → About, description, website, cover, profile, username, CTA र (अनुरोध गरेमा) परिचय पोस्ट
 import { getConfigKey, required } from '../server-config.js'
 import { authorised } from '../server-auth.js'
+import { FB_PROFILE_IMAGE_BASE64 } from '../fb-profile-image.js'
 
-const GRAPH = 'https://graph.facebook.com/v20.0'
+const GRAPH = 'https://graph.facebook.com/v27.0'
 
 async function graph(path, token, body = null) {
   const url = `${GRAPH}/${path}${path.includes('?') ? '&' : '?'}access_token=${encodeURIComponent(token)}`
@@ -12,6 +13,19 @@ async function graph(path, token, body = null) {
     ? { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }
     : {}
   const r = await fetch(url, { ...init, signal: AbortSignal.timeout(40_000) })
+  const text = await r.text()
+  let json
+  try { json = JSON.parse(text) } catch { json = { raw: text.slice(0, 200) } }
+  if (!r.ok) throw new Error(json?.error?.message || `graph ${r.status}`)
+  return json
+}
+
+/** Graph API लाई multipart फाइल पठाउँछ (URL बाट fetch गर्न नपर्ने) */
+async function graphUpload(path, token, field, buffer, filename) {
+  const fd = new FormData()
+  fd.append('access_token', token)
+  fd.append(field, new Blob([buffer], { type: 'image/png' }), filename)
+  const r = await fetch(`${GRAPH}/${path}`, { method: 'POST', body: fd, signal: AbortSignal.timeout(40_000) })
   const text = await r.text()
   let json
   try { json = JSON.parse(text) } catch { json = { raw: text.slice(0, 200) } }
@@ -27,19 +41,38 @@ export default async function handler(req, res) {
   try {
     const cfg = await getConfigKey(env, 'facebookPage')
     const pageId = String(env.FB_PAGE_ID || required(cfg, 'pageId'))
-    const token = env.FB_PAGE_ACCESS_TOKEN || env.FB_USER_ACCESS_TOKEN
-    if (!token) return res.status(400).json({ ok: false, error: 'FB_PAGE_ACCESS_TOKEN छैन' })
+    // pages_manage_metadata भएको टोकन पहिले — पेज settings परिवर्तन गर्न यही चाहिन्छ।
+    const token = env.FB_PAGE_METADATA_TOKEN || env.FB_PAGE_ACCESS_TOKEN || env.FB_USER_ACCESS_TOKEN
+    if (!token) return res.status(400).json({ ok: false, error: 'Facebook token उपलब्ध छैन' })
 
     const site = String(required(cfg, 'website')).replace(/\/$/, '')
     const preview = {
       pageId,
       about: String(required(cfg, 'about')).slice(0, 120),
       website: site,
+      coverPhotoId: cfg.coverPhotoId || null,
       cover: site + String(required(cfg, 'coverImage')),
       profile: site + String(required(cfg, 'profileImage'))
     }
+
     if (req.method === 'GET') {
-      return res.status(200).json({ ok: true, mode: 'preview', preview })
+      let permissions = null
+      let current = null
+      try {
+        const p = await graph('me/permissions', token)
+        permissions = (p.data || []).filter(x => x.status === 'granted').map(x => x.permission)
+      } catch (e) { permissions = { error: String(e.message).slice(0, 160) } }
+      try {
+        const c = await graph(`${pageId}?fields=name,about,description,website,cover`, token)
+        current = {
+          name: c.name,
+          about: (c.about || '').slice(0, 120),
+          description: (c.description || '').slice(0, 120),
+          website: c.website || null,
+          coverId: c.cover?.id || null
+        }
+      } catch (e) { current = { error: String(e.message).slice(0, 160) } }
+      return res.status(200).json({ ok: true, mode: 'status', preview, permissions, current })
     }
     if (req.method !== 'POST') {
       return res.status(405).json({ ok: false, error: 'GET वा POST मात्र' })
@@ -62,36 +95,37 @@ export default async function handler(req, res) {
       website: site
     }))
 
-    // २) कभर फोटो
-    await step('cover', () => graph(`${pageId}/photos`, token, {
-      url: site + String(required(cfg, 'coverImage')),
-      type: 'cover',
-      published: false
-    }))
+    // २) कभर — नयाँ फोटो अपलोड नगरी भएकै फोटो सेट गर्छौँ
+    await step('cover', () => cfg.coverPhotoId
+      ? graph(pageId, token, { cover: String(cfg.coverPhotoId) })
+      : graph(`${pageId}/photos`, token, {
+        url: site + String(required(cfg, 'coverImage')), type: 'cover', published: false
+      }))
 
-    // ३) प्रोफाइल फोटो
-    await step('profile', () => graph(`${pageId}/picture`, token, {
-      url: site + String(required(cfg, 'profileImage'))
-    }))
+    // ३) प्रोफाइल — URL-based endpoint ले काम नगर्ने भएकाले multipart अपलोड
+    await step('profile', () => graphUpload(
+      `${pageId}/picture`, token, 'source',
+      Buffer.from(FB_PROFILE_IMAGE_BASE64, 'base64'), 'fb-profile.png'
+    ))
 
-    // ४) भ्यानिटी युआरएल (लिन्क) — पहिले नै लिइएको भने skip
+    // ४) भ्यानिटी युआरएल — एपलाई capability नभएमा यो step फेल हुन्छ, बाँकी रोक्दैन
     if (cfg.username) {
       await step('username', () => graph(pageId, token, { username: String(cfg.username) }))
     }
 
-    // ५) वेबसाइट बटन (CTA)
-    await step('button', () => graph(`${pageId}/button`, token, {
+    // ५) वेबसाइट बटन — उपलब्ध API नभएमा फेल रिपोर्ट मात्र
+    await step('button', () => graph(pageId, token, {
       call_to_action: {
         type: 'OPEN_LINK',
         value: { link: site, link_title: String(required(cfg, 'actionButtonTitle')) }
       }
     }))
 
-    // ६) परिचय/KQ-शैली पोस्ट — AEO का लागि संरचित उत्तर
-    if (cfg.welcomePost) {
+    // ६) परिचय पोस्ट — config मा postWelcome=true वा अनुरोध { welcome:true } मा मात्र
+    const wantsWelcome = cfg.postWelcome === true || req.body?.welcome === true
+    if (wantsWelcome && cfg.welcomePost) {
       await step('welcomePost', () => graph(`${pageId}/feed`, token, {
-        message: String(cfg.welcomePost),
-        link: site
+        message: String(cfg.welcomePost), link: site
       }))
     }
 
