@@ -56,12 +56,12 @@ export default async function handler(req, res) {
     }
 
     if (req.method === 'GET') {
-      let permissions = null
+      let tokenOwner = null
       let current = null
       try {
-        const p = await graph('me/permissions', token)
-        permissions = (p.data || []).filter(x => x.status === 'granted').map(x => x.permission)
-      } catch (e) { permissions = { error: String(e.message).slice(0, 160) } }
+        const p = await graph('me?fields=id,name', token)
+        tokenOwner = { id: p.id, name: p.name, type: String(p.id) === pageId ? 'page' : 'user' }
+      } catch (e) { tokenOwner = { error: String(e.message).slice(0, 160) } }
       try {
         const c = await graph(`${pageId}?fields=name,about,description,website,cover`, token)
         current = {
@@ -72,19 +72,19 @@ export default async function handler(req, res) {
           coverId: c.cover?.id || null
         }
       } catch (e) { current = { error: String(e.message).slice(0, 160) } }
-      return res.status(200).json({ ok: true, mode: 'status', preview, permissions, current })
+      return res.status(200).json({ ok: true, mode: 'status', preview, tokenOwner, current })
     }
     if (req.method !== 'POST') {
       return res.status(405).json({ ok: false, error: 'GET वा POST मात्र' })
     }
 
     const results = []
-    const step = async (name, fn) => {
+    const step = async (name, fn, optional = false) => {
       try {
         const value = await fn()
         results.push({ step: name, ok: true, result: value })
       } catch (e) {
-        results.push({ step: name, ok: false, error: String(e.message).slice(0, 200) })
+        results.push({ step: name, ok: false, optional, error: String(e.message).slice(0, 200) })
       }
     }
 
@@ -110,16 +110,16 @@ export default async function handler(req, res) {
 
     // ४) भ्यानिटी युआरएल — एपलाई capability नभएमा यो step फेल हुन्छ, बाँकी रोक्दैन
     if (cfg.username) {
-      await step('username', () => graph(pageId, token, { username: String(cfg.username) }))
+      await step('username', () => graph(pageId, token, { username: String(cfg.username) }), true)
     }
 
-    // ५) वेबसाइट बटन — उपलब्ध API नभएमा फेल रिपोर्ट मात्र
+    // ५) वेबसाइट बटन — यो Graph API मा उपलब्ध छैन; Page Settings बाट म्यानुअल गर्नुहोस्
     await step('button', () => graph(pageId, token, {
       call_to_action: {
         type: 'OPEN_LINK',
         value: { link: site, link_title: String(required(cfg, 'actionButtonTitle')) }
       }
-    }))
+    }), true)
 
     // ६) परिचय पोस्ट — config मा postWelcome=true वा अनुरोध { welcome:true } मा मात्र
     const wantsWelcome = cfg.postWelcome === true || req.body?.welcome === true
@@ -129,9 +129,10 @@ export default async function handler(req, res) {
       }))
     }
 
-    const failed = results.filter(r => !r.ok)
+    const failed = results.filter(r => !r.ok && !r.optional)
+    const unsupported = results.filter(r => !r.ok && r.optional).map(r => r.step)
     return res.status(failed.length ? 207 : 200).json({
-      ok: !failed.length, pageId, results, at: new Date().toISOString()
+      ok: !failed.length, pageId, results, unsupported, at: new Date().toISOString()
     })
   } catch (e) {
     return res.status(500).json({ ok: false, error: String(e.message).slice(0, 300) })
