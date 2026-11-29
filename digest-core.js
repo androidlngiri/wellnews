@@ -165,9 +165,11 @@ export async function generateDigest({ env = process.env, kind = 'fatafat', forc
   const script = await bulletinScript(stories, kind, chain, cfg, log)
   const voice = required(cfg, 'tts.defaultVoice')
   const mood = required(cfg, `tts.digestMoods.${kind}`)
+  const strictGemini = Boolean(required(tts, 'requireGeminiForDigest'))
   // एउटै कन्फिग सबै खण्डहरूमा पास गर्छौँ — प्रति-खण्ड DB कल हुँदैन।
-  const audio = await synthesizeSpeech({ text: script, voice, mood, env, config: tts })
-  log(`${kind}: अडियो तयार (${audio.durationSeconds} सेकेन्ड, ${audio.engine}, ${audio.chunks} खण्ड)`)
+  // strict Gemini: quota सकिएमा Edge audio कहिल्यै प्रकाशित/queue हुँदैन।
+  const audio = await synthesizeSpeech({ text: script, voice, mood, env, config: tts, strictGemini })
+  log(`${kind}: अडियो तयार (${audio.durationSeconds} सेकेन्ड, ${audio.engines.join(' + ')}, ${audio.chunks} खण्ड)`)
 
   const bucket = required(cfg, 'digest.bucket')
   const stamp = nepalDateKey().replace(/-/g, '')

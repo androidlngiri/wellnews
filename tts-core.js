@@ -1,7 +1,8 @@
 /**
  * WellNews — साझा TTS इन्जिन (server-side)
- * Gemini TTS (भावनात्मक नेपाली) → Microsoft Edge neural (निःशुल्क fallback)
- * मोडेल, आवाज, भावना, अक्षरसीमा र bitrate सबै Supabase app_config.tts बाट।
+ * Gemini TTS (भावनात्मक नेपाली) → Microsoft Edge neural (केवल UI preview fallback)
+ * प्रकाशित बुलेटिनका लागि app_config.tts.requireGeminiForDigest ले Gemini मात्र अनिवार्य गर्छ।
+ * मोडेल सूची, आवाज, भावना, अक्षरसीमा र bitrate सबै Supabase app_config.tts बाट।
  */
 import pkg from 'msedge-tts'
 import lamejs from 'lamejs'
@@ -57,9 +58,9 @@ function extractAudio(data) {
   return buf
 }
 
-export async function geminiTts(text, voice = 'female', mood = 'anchor', apiKey, config = {}) {
+export async function geminiTts(text, voice = 'female', mood = 'anchor', apiKey, config = {}, modelOverride = null) {
   if (!apiKey) throw new Error('Gemini key missing')
-  const model = String(required(config, 'model'))
+  const model = String(modelOverride || required(config, 'model'))
   const style = String(required(config, `moods.${mood}.style`))
   const geminiVoice = String(required(config, `voices.gemini.${voice}`))
   const payload = {
@@ -77,7 +78,8 @@ export async function geminiTts(text, voice = 'female', mood = 'anchor', apiKey,
   }
 
   let lastErr
-  for (let attempt = 0; attempt < 3; attempt++) {
+  // Free tier मा प्रति-मोडेल दैनिक quota सकिन सक्छ — quota error मा अर्को मोडेलमा जान्छौँ।
+  for (let attempt = 0; attempt < 2; attempt++) {
     const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/interactions?key=${apiKey}`, {
       method: 'POST',
       headers: { 'content-type': 'application/json', 'x-goog-api-key': apiKey },
@@ -86,13 +88,14 @@ export async function geminiTts(text, voice = 'female', mood = 'anchor', apiKey,
     })
     if (r.ok) {
       const bitrate = Number(required(config, 'mp3Bitrate'))
-      return { buf: extractAudio(await r.json()), mime: 'audio/wav', engine: model, bitrate }
+      return { buf: extractAudio(await r.json()), mime: 'audio/wav', engine: model, bitrate, model }
     }
     const raw = await r.text()
-    lastErr = new Error(`gemini ${r.status}: ${raw.slice(0, 180)}`)
+    lastErr = new Error(`gemini ${model} ${r.status}: ${raw.slice(0, 180)}`)
     if (r.status === 429 || r.status >= 500) {
+      if (/per day|daily|RPD/i.test(raw)) break
       const m = raw.match(/retry in (\d+)s/i)
-      await sleep(m ? Math.min(Number(m[1]) + 1, 12) * 1000 : 1500 * (attempt + 1))
+      await sleep(m ? Math.min(Number(m[1]) + 1, 4) * 1000 : 500 * (attempt + 1))
       continue
     }
     break
@@ -126,19 +129,42 @@ export async function edgeTts(text, voice = 'female', config = {}) {
   }
 }
 
-/** एक खण्डको आवाज — Gemini पहिले, असफल भए Edge */
-export async function synthesize(text, voice, mood, env = process.env, config = null) {
+/** कन्फिगबाट Gemini मोडेल सूची (पहिले आउनेलाई प्राथमिकता) */
+function geminiModels(cfg) {
+  const list = cfg?.models
+  const models = Array.isArray(list) && list.length ? list : [required(cfg, 'model')]
+  return [...new Set(models.map(String).filter(Boolean))]
+}
+
+/**
+ * एक खण्डको आवाज — कन्फिगको Gemini chain हेर्छ।
+ * strictGemini=true हुँदा Edge मा कहिल्यै झर्दैन (प्रकाशित बुलेटिन)।
+ */
+export async function synthesize(text, voice, mood, env = process.env, config = null, options = {}) {
   const cfg = config || await loadTtsConfig(env)
   const chosenVoice = voice || String(required(cfg, 'defaultVoice'))
   const chosenMood = mood || String(required(cfg, 'defaultMood'))
+  const { strictGemini = false, model = null } = options
   const key = env.GEMINI_API_KEY || env.GOOGLE_API_KEY
-  if (key) {
+
+  if (!key) {
+    if (strictGemini) throw new Error('Gemini key missing')
+    return edgeTts(text, chosenVoice, cfg)
+  }
+
+  const preferred = model ? [String(model)] : []
+  const models = [...preferred, ...geminiModels(cfg).filter(m => !preferred.includes(m))]
+  let lastErr
+  for (const candidate of models) {
     try {
-      return await geminiTts(text, chosenVoice, chosenMood, key, cfg)
+      return await geminiTts(text, chosenVoice, chosenMood, key, cfg, candidate)
     } catch (e) {
-      console.warn('[tts] gemini failed, using edge:', String(e.message).slice(0, 120))
+      lastErr = e
+      console.warn(`[tts] ${candidate} असफल: ${String(e.message).slice(0, 100)}`)
     }
   }
+  if (strictGemini) throw lastErr || new Error('Gemini TTS unavailable')
+  console.warn('[tts] सबै Gemini मोडेल असफल, edge प्रयोग')
   return edgeTts(text, chosenVoice, cfg)
 }
 
@@ -221,7 +247,7 @@ export function splitForSpeech(text, max) {
  * पूरो बुलेटिन → एउटा MP3।
  * कन्फिग एकै पटक लोड गरेर सबै खण्डहरूमा पास गर्छौँ।
  */
-export async function synthesizeSpeech({ text, voice, mood, env = process.env, config = null } = {}) {
+export async function synthesizeSpeech({ text, voice, mood, env = process.env, config = null, strictGemini = false } = {}) {
   const cfg = config || await loadTtsConfig(env)
   const maxChars = Number(required(cfg, 'maxChars'))
   if (!Number.isFinite(maxChars) || maxChars <= 0) throw new Error('app_config.tts.maxChars मान्य हुनुपर्छ')
@@ -231,17 +257,25 @@ export async function synthesizeSpeech({ text, voice, mood, env = process.env, c
   if (!chunks.length) throw new Error('खाली पाठ')
 
   const parts = []
+  const engines = []
   let engine = ''
+  let model = null
   let bitrate = 0
   for (const chunk of chunks) {
-    const audio = await synthesize(chunk, chosenVoice, chosenMood, env, cfg)
+    // एउटै बुलेटिनमा एउटै Gemini मोडेल प्रयोग गर्छौँ; quota सकिएमात्र अर्को मोडेल।
+    const audio = await synthesize(chunk, chosenVoice, chosenMood, env, cfg, { strictGemini, model })
     const mp3 = toMp3(audio.buf, audio.mime, audio.bitrate)
     engine = audio.engine
+    model = audio.model || null
+    engines.push(audio.engine)
     bitrate = mp3.bitrate
     parts.push(mp3.buf)
   }
   if (!bitrate) throw new Error('TTS bitrate उपलब्ध छैन')
   const buf = Buffer.concat(parts)
   const durationSeconds = Math.max(1, Math.round((buf.length * 8) / (bitrate * 1000)))
-  return { buf, mime: 'audio/mpeg', engine, durationSeconds, chunks: chunks.length }
+  return {
+    buf, mime: 'audio/mpeg', engine, engines: [...new Set(engines)], model,
+    durationSeconds, chunks: chunks.length
+  }
 }

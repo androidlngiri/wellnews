@@ -16,6 +16,8 @@ function cacheKey(...parts) {
 async function ttsState(env) {
   const cfg = await loadTtsConfig(env)
   const model = String(required(cfg, 'model'))
+  const models = [...new Set(required(cfg, 'models').map(String))]
+  if (!models.length) throw new Error('app_config.tts.models खाली हुनुहुँदैन')
   const voices = required(cfg, 'voices')
   const moods = required(cfg, 'moods')
   const maxChars = Number(required(cfg, 'maxChars'))
@@ -25,7 +27,7 @@ async function ttsState(env) {
   if (!Number.isFinite(maxChars) || maxChars <= 0 || !Number.isFinite(mp3Bitrate) || mp3Bitrate <= 0) {
     throw new Error('app_config.tts.maxChars/mp3Bitrate मान्य हुनुपर्छ')
   }
-  return { cfg, model, voices, moods, maxChars, mp3Bitrate, defaultVoice, defaultMood }
+  return { cfg, model, models, voices, moods, maxChars, mp3Bitrate, defaultVoice, defaultMood }
 }
 
 export default async function handler(req, res) {
@@ -45,8 +47,9 @@ export default async function handler(req, res) {
       free: true,
       lang: state.cfg.lang || '',
       model: state.model,
+      models: state.models,
       engines: {
-        gemini: state.model,
+        gemini: state.models,
         edge: Object.values(state.voices.edge || {})
       },
       voices: state.voices,
@@ -77,7 +80,7 @@ export default async function handler(req, res) {
   if (!state.moods[mood]) return res.status(400).json({ error: `अमान्य mood: ${mood}` })
 
   const limited = text.slice(0, state.maxChars)
-  const key = cacheKey(limited, voice, mood, state.model)
+  const key = cacheKey(limited, voice, mood, state.models.join(','))
   const hit = cache.get(key)
   if (hit && Date.now() - hit.at < CACHE_TTL) {
     res.setHeader('content-type', hit.mime)
