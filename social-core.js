@@ -22,6 +22,59 @@ const CORE_CDN = [
 const nowIso = () => new Date().toISOString()
 const truncate = (s, n = 280) => String(s || '').slice(0, n)
 
+/* ---------- शान्त समय (राति ११:५९ – बिहान ४:००, नेपाली समय) ---------- */
+
+function clockMinutes(value) {
+  const m = /^(\d{1,2}):(\d{2})$/.exec(String(value))
+  if (!m) throw new Error(`quietHours समय मान्य छैन: ${value}`)
+  const h = Number(m[1])
+  const min = Number(m[2])
+  if (h > 23 || min > 59) throw new Error(`quietHours समय मान्य छैन: ${value}`)
+  return h * 60 + min
+}
+
+function localMinutes(date, timeZone) {
+  const parts = new Intl.DateTimeFormat('en-GB', {
+    timeZone, hour: '2-digit', minute: '2-digit', hourCycle: 'h23'
+  }).formatToParts(date)
+  const h = Number(parts.find(p => p.type === 'hour')?.value || 0)
+  const min = Number(parts.find(p => p.type === 'minute')?.value || 0)
+  return h * 60 + min
+}
+
+const clockText = minutes => `${String(Math.floor(minutes / 60)).padStart(2, '0')}:${String(minutes % 60).padStart(2, '0')}`
+
+/** app_config.social.quietHours बाट शान्त समय गणना गर्छ (export गरेकोले परीक्षण गर्न सकिन्छ) */
+export function quietWindow(cfg, date = new Date()) {
+  const q = required(cfg, 'quietHours')
+  const enabled = Boolean(required(q, 'enabled'))
+  const timeZone = String(required(q, 'timezone'))
+  const startText = String(required(q, 'start'))
+  const endText = String(required(q, 'end'))
+  const start = clockMinutes(startText)
+  const end = clockMinutes(endText)
+  const minute = localMinutes(date, timeZone)
+  const active = enabled && (
+    start > end ? (minute >= start || minute < end) : (minute >= start && minute < end)
+  )
+  return { enabled, active, timeZone, start: startText, end: endText, localClock: clockText(minute) }
+}
+
+/** हालै breaking_news मा लेख आएको छ कि भनेर जाँच गर्छ */
+async function hasRecentBreaking({ cfg, db }) {
+  const q = required(cfg, 'quietHours')
+  if (!Boolean(required(q, 'allowBreaking'))) return false
+  const minutes = Number(required(q, 'breakingWindowMinutes'))
+  if (!Number.isFinite(minutes) || minutes <= 0) {
+    throw new Error('app_config.social.quietHours.breakingWindowMinutes मान्य हुनुपर्छ')
+  }
+  const cutoff = new Date(Date.now() - minutes * 60_000).toISOString()
+  const rows = await dbFetch(db, 'breaking_news', {
+    query: `?select=id&created_at=gt.${encodeURIComponent(cutoff)}&limit=1`
+  })
+  return Boolean(rows?.length)
+}
+
 /** app_config.social — bucket/platform/siteUrl/captions/maxAttempts */
 function socialConfig(env) {
   return getConfigKey(env, 'social')
@@ -210,7 +263,7 @@ async function postToFacebook(env, post, videoUrl, cfg) {
 
 /* ---------- Queue processor ---------- */
 
-export async function processSocialQueue({ env = process.env, limit = 1, log = () => {} } = {}) {
+export async function processSocialQueue({ env = process.env, limit = 1, log = () => {}, force = false } = {}) {
   const cfg = await socialConfig(env)
   const platform = String(required(cfg, 'platform'))
   const bucket = String(required(cfg, 'bucket'))
@@ -221,6 +274,20 @@ export async function processSocialQueue({ env = process.env, limit = 1, log = (
   const db = dbConfig(env)
   const fb = facebookConfig(env)
   if (!fb.ready) return { ok: true, skipped: true, reason: 'Facebook token छैन', status: 'blocked' }
+
+  const quiet = quietWindow(cfg)
+  let breaking = false
+  if (quiet.active && !force) {
+    breaking = await hasRecentBreaking({ cfg, db })
+  }
+  if (quiet.active && !breaking && !force) {
+    const reason = `शान्त समय ${quiet.start}–${quiet.end} (${quiet.timeZone})`
+    log(`${platform}: ${reason} — पोस्ट रोकियो`)
+    return {
+      ok: true, skipped: true, reason, status: 'held',
+      quietHours: { ...quiet, breaking: false }
+    }
+  }
 
   const n = Math.max(1, Math.min(3, Number(limit) || 1))
   const query = [
@@ -274,15 +341,23 @@ export async function processSocialQueue({ env = process.env, limit = 1, log = (
       results.push({ ok: false, id: post.id, error: msg, attempts })
     }
   }
-  return { ok: true, skipped: false, results }
+  return {
+    ok: true, skipped: false, results,
+    quietHours: { ...quiet, breaking, overridden: Boolean(force) }
+  }
 }
 
 export async function socialStatus({ env = process.env } = {}) {
   const cfg = await socialConfig(env)
   const platform = String(required(cfg, 'platform'))
   const db = dbConfig(env)
+  const quiet = quietWindow(cfg)
+  const breaking = quiet.active ? await hasRecentBreaking({ cfg, db }) : false
   const rows = await dbFetch(db, 'social_posts', { query: '?select=status,platform' })
   const counts = { queued: 0, posted: 0, failed: 0, blocked: 0 }
   for (const r of rows || []) if (r.platform === platform && counts[r.status] != null) counts[r.status]++
-  return { counts, platform, facebookReady: facebookConfig(env).ready }
+  return {
+    counts, platform, facebookReady: facebookConfig(env).ready,
+    quietHours: { ...quiet, breaking, blocked: quiet.active && !breaking }
+  }
 }

@@ -1,6 +1,6 @@
 // WellNews — Facebook स्वतः प्रकाशन एन्डपोइन्ट
 // GET  /api/social        → queue-status (cron/एडमिन मात्र)
-// POST /api/social        → पेन्डिङ पोस्ट प्रक्रिया (cron/एडमिन मात्र)
+// POST /api/social        → पेन्डिङ पोस्ट प्रक्रिया (cron/एडमिन मात्र; force=true ले शान्त समय bypass)
 import { processSocialQueue, socialStatus } from '../social-core.js'
 import { authorised } from '../server-auth.js'
 
@@ -30,6 +30,7 @@ export default async function handler(req, res) {
     const result = await processSocialQueue({
       env,
       limit: body.limit || 1,
+      force: body.force === true,
       log: m => { logs.push(m); console.log('[social]', m) }
     })
     return res.status(200).json({ ...result, logs: logs.slice(-12), at: new Date().toISOString() })
