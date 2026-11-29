@@ -65,7 +65,7 @@ const DEFAULT_MODELS = {
   ollama: 'llama3.1'
 }
 
-const PROVIDER_ORDER = ['gemini', 'openai', 'groq', 'openrouter', 'ollama']
+const PROVIDER_ORDER = ['groq', 'gemini', 'openrouter', 'openai', 'ollama']
 
 /**
  * सबै उपलब्ध प्रोभाइडरको क्रमबद्ध सूची।
@@ -97,7 +97,24 @@ function providerChain(env) {
     .sort((a, b) => Number(isDead(a.provider)) - Number(isDead(b.provider)))
 }
 
-const LLM_TIMEOUT = 30_000
+const LLM_TIMEOUT = 40_000
+
+// ---------- Retry wrapper with exponential backoff ----------
+async function callWithRetry(fn, maxRetries = 2, baseDelay = 1200) {
+  let lastErr
+  for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    try {
+      return await fn()
+    } catch (e) {
+      lastErr = e
+      const msg = String(e.message || e)
+      const isRetryable = /429|503|504|timeout|network|ENOTFOUND|ECONNRESET/i.test(msg)
+      if (!isRetryable || attempt === maxRetries) break
+      await new Promise(r => setTimeout(r, baseDelay * Math.pow(2, attempt)))
+    }
+  }
+  throw lastErr
+}
 
 /* काम नगर्ने प्रोभाइडरलाई केही समय पछाडि सार्ने */
 const health = new Map() // provider -> { until: ts, reason: string }
@@ -122,6 +139,22 @@ function isDead(provider) {
   if (!h) return false
   if (h.until <= Date.now()) { health.delete(provider); return false }
   return true
+}
+
+// ---------- Safe wrapper: retries + auto-failover across providers ----------
+async function callWithFailover(chain, system, prompt, temperature, maxTokens) {
+  let lastErr
+  for (const cfg of chain) {
+    try {
+      const text = await callWithRetry(() => callLLM(cfg, system, prompt, temperature, maxTokens))
+      return { text, provider: cfg.provider, model: cfg.model }
+    } catch (e) {
+      lastErr = e
+      // move to next provider automatically
+      continue
+    }
+  }
+  throw lastErr || new Error('All providers failed')
 }
 
 async function callLLM(cfg, system, prompt, temperature, maxTokens) {
@@ -246,20 +279,18 @@ function llmProxy(env) {
           return res.end(JSON.stringify({ error: 'bad json: ' + e.message }))
         }
 
-        const errors = []
-        for (const cfg of chain) {
-          try {
-            const text = await callLLM(cfg, body.system || '', body.prompt || '', body.temperature, body.maxTokens)
-            markAlive(cfg.provider)
-            return res.end(JSON.stringify({ text, provider: cfg.provider, model: cfg.model }))
-          } catch (e) {
-            markDead(cfg.provider, e.message)
-            errors.push(`${cfg.provider}/${cfg.model}: ${e.message}`)
-          }
+        try {
+          const { text, provider, model } = await callWithFailover(
+            chain, body.system || '', body.prompt || '', body.temperature, body.maxTokens
+          )
+          markAlive(provider)
+          return res.end(JSON.stringify({ text, provider, model }))
+        } catch (e) {
+          // mark all tried providers as dead
+          chain.forEach(c => markDead(c.provider, e.message))
+          res.statusCode = 502
+          res.end(JSON.stringify({ error: e.message, tried: chain.map(c => c.provider) }))
         }
-
-        res.statusCode = 502
-        res.end(JSON.stringify({ error: errors.join(' · '), tried: chain.map(c => c.provider) }))
       })
     }
   }

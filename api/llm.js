@@ -7,7 +7,7 @@ const DEFAULT_MODELS = {
   ollama: 'llama3.1'
 }
 
-const PROVIDER_ORDER = ['gemini', 'openai', 'groq', 'openrouter', 'ollama']
+const PROVIDER_ORDER = ['groq', 'gemini', 'openrouter', 'openai', 'ollama']
 
 function providerChain(env) {
   const creds = {
@@ -28,11 +28,29 @@ function providerChain(env) {
   }))
 }
 
+// ---------- Retry wrapper with exponential backoff ----------
+async function callWithRetry(fn, maxRetries = 2, baseDelay = 1200) {
+  let lastErr
+  for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    try {
+      return await fn()
+    } catch (e) {
+      lastErr = e
+      const msg = String(e.message || e)
+      const isRetryable = /429|503|504|timeout|network|ENOTFOUND|ECONNRESET/i.test(msg)
+      if (!isRetryable || attempt === maxRetries) break
+      await new Promise(r => setTimeout(r, baseDelay * Math.pow(2, attempt)))
+    }
+  }
+  throw lastErr
+}
+
+// ---------- Core call (no retry) ----------
 async function callLLM(cfg, system, prompt, temperature, maxTokens) {
   const temp = (typeof temperature === 'number') ? temperature : 0.75
   const maxTok = (typeof maxTokens === 'number') ? maxTokens : 3000
   const model = cfg.model
-  const signal = AbortSignal.timeout(30000)
+  const signal = AbortSignal.timeout(40000)
 
   if (cfg.provider === 'gemini') {
     const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${cfg.key}`
@@ -101,6 +119,22 @@ async function callLLM(cfg, system, prompt, temperature, maxTokens) {
   return text
 }
 
+// ---------- Safe wrapper: retries + auto-failover across providers ----------
+async function callWithFailover(chain, system, prompt, temperature, maxTokens) {
+  let lastErr
+  for (const cfg of chain) {
+    try {
+      const text = await callWithRetry(() => callLLM(cfg, system, prompt, temperature, maxTokens))
+      return { text, provider: cfg.provider, model: cfg.model }
+    } catch (e) {
+      lastErr = e
+      // move to next provider automatically
+      continue
+    }
+  }
+  throw lastErr || new Error('All providers failed')
+}
+
 export default async function handler(req, res) {
   const env = process.env
   const chain = providerChain(env)
@@ -132,15 +166,12 @@ export default async function handler(req, res) {
     return res.status(400).json({ error: 'bad json: ' + e.message })
   }
 
-  const errors = []
-  for (const cfg of chain) {
-    try {
-      const text = await callLLM(cfg, body.system || '', body.prompt || '', body.temperature, body.maxTokens)
-      return res.status(200).json({ text, provider: cfg.provider, model: cfg.model })
-    } catch (e) {
-      errors.push(`${cfg.provider}/${cfg.model}: ${e.message}`)
-    }
+  try {
+    const { text, provider, model } = await callWithFailover(
+      chain, body.system || '', body.prompt || '', body.temperature, body.maxTokens
+    )
+    return res.status(200).json({ text, provider, model })
+  } catch (e) {
+    return res.status(502).json({ error: e.message, tried: chain.map(c => c.provider) })
   }
-
-  return res.status(502).json({ error: errors.join(' · '), tried: chain.map(c => c.provider) })
 }
