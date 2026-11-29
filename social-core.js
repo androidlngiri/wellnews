@@ -256,12 +256,13 @@ async function uploadFacebookVideo(fb, videoUrl) {
     throw new Error(started.error?.message || `upload session: ${start.status}`)
   }
 
-  const uploaded = await fetch(`https://rupload.facebook.com/video-upload/v27.0/${encodeURIComponent(started.id)}`, {
+  // Resumable Upload API: /upload:<session>?sig=... भन्दा graph.facebook.com मैं अपलोड गरिन्छ
+  // (rupload.facebook.com Reels API को लागि हो — त्यसले "invalid video id" दिन्छ)।
+  const uploaded = await fetch(`https://graph.facebook.com/v27.0/${started.id}`, {
     method: 'POST',
     headers: {
       Authorization: `OAuth ${token}`,
-      offset: '0',
-      file_size: String(buf.length)
+      file_offset: '0'
     },
     body: buf,
     signal: AbortSignal.timeout(60_000)
