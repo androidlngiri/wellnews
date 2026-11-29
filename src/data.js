@@ -274,7 +274,8 @@ export async function loadData() {
         STORIES.push({
           id: s.id, t: s.title, b: s.beat, a: s.agent_id, st: s.stage,
           p: s.priority || 2, w: s.words || 0, m: s.minutes || 0,
-          src: s.source, url: s.url, desc: s.description, body: s.body
+          src: s.source, url: s.url, desc: s.description, body: s.body,
+          pub: s.published_at || s.created_at
         })
       }
     }

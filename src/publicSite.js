@@ -17,6 +17,19 @@ function nepaliDateStr(date) {
   const d = date || new Date()
   return `${NEPALI_WEEKDAYS[d.getDay()]}, ${toNepaliDigits(d.getDate())} ${NEPALI_MONTHS[d.getMonth()]} ${toNepaliDigits(d.getFullYear())}`
 }
+/** समाचार कहिले प्रकाशित भयो — वास्तविक published_at समय */
+function publishedStr(s, withDate = false) {
+  if (!s?.pub) return 'हालै'
+  const d = new Date(s.pub)
+  if (Number.isNaN(d.getTime())) return 'हालै'
+  const now = new Date()
+  const time = `${toNepaliDigits(d.getHours())}:${toNepaliDigits(String(d.getMinutes()).padStart(2, '0'))}`
+  if (d.toDateString() === now.toDateString()) return `आज ${time}`
+  const y = new Date(now); y.setDate(now.getDate() - 1)
+  if (d.toDateString() === y.toDateString()) return `हिजो ${time}`
+  if (withDate) return `${toNepaliDigits(d.getDate())} ${NEPALI_MONTHS[d.getMonth()]} ${toNepaliDigits(d.getFullYear())}, ${time}`
+  return `${toNepaliDigits(d.getDate())} ${NEPALI_MONTHS[d.getMonth()]}, ${time}`
+}
 
 function publishedStories() { return STORIES.filter(s => s.st === 5) }
 function agentName(s) { const a = byId[s.a]; return a ? a.name : 'WellNews संवाददाता' }
@@ -215,7 +228,7 @@ function openReader(story) {
         <div class="pubsite-byline">
           <span class="pubsite-byline-name">${esc(agentName(story))}</span>
           <span class="pubsite-dot">•</span>
-          <span>${nepaliDateStr()}</span>
+          <span title="${esc(story.pub || '')}">${publishedStr(story, true)}</span>
           <span class="pubsite-dot">•</span>
           <span>${toNepaliDigits(readTime(story))} मिनेट पढाई</span>
         </div>
@@ -296,6 +309,8 @@ function leadBlock(s) {
       <div class="pubsite-byline">
         <span class="pubsite-byline-name">${esc(agentName(s))}</span>
         <span class="pubsite-dot">•</span>
+        <span>${publishedStr(s)}</span>
+        <span class="pubsite-dot">•</span>
         <span>${toNepaliDigits(readTime(s))} मिनेट पढाई</span>
       </div>
       <div class="pubsite-lead-actions">
@@ -314,6 +329,8 @@ function cardBlock(s) {
       <p class="pubsite-card-dek">${esc(excerpt(s, 150))}</p>
       <div class="pubsite-byline">
         <span class="pubsite-byline-name">${esc(agentName(s))}</span>
+        <span class="pubsite-dot">•</span>
+        <span>${publishedStr(s)}</span>
         <span class="pubsite-dot">•</span>
         <span>${toNepaliDigits(readTime(s))} मिनेट</span>
       </div>
