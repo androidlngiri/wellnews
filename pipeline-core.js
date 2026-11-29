@@ -238,7 +238,11 @@ const NAME_FIXES = [
   [/Annapurna Post/gi, 'अन्नपूर्ण पोस्ट'], [/Gorkhapatra/gi, 'गोरखपत्र'],
   [/Rato ?pati/gi, 'रतोपाटी'], [/Khabar ?hub/gi, 'खबरहब'],
   [/My ?Republica/gi, 'माइरिपब्लिका'], [/The Himalayan Times/gi, 'हिमालयन टाइम्स'],
-  [/Reuters/gi, 'रोयटर्स'], [/Associated Press/gi, 'एसोसिएटेड प्रेस'], [/AFP/gi, 'एएफपी']
+  [/Reuters/gi, 'रोयटर्स'], [/Associated Press/gi, 'एसोसिएटेड प्रेस'], [/AFP/gi, 'एएफपी'],
+  [/WellNews/gi, 'वेलन्युज'], [/\bGMT\b/gi, 'जीएमटी'], [/\bUTC\b/gi, 'यूटीसी'],
+  [/\bUN\b/g, 'संयुक्त राष्ट्र'], [/\bUS\b/g, 'अमेरिका'], [/\bUK\b/g, 'बेलायत'],
+  [/\bAI\b/g, 'एआई'], [/\bGDP\b/g, 'जीडीपी'], [/\bCOVID-?19\b/gi, 'कोभिड‑१९'],
+  [/\bHIV\b/g, 'एचआईभी']
 ]
 
 function cleanNepali(text = '') {
@@ -257,10 +261,9 @@ function cleanNepali(text = '') {
   return t.replace(/\n{3,}/g, '\n\n').trim()
 }
 
-function latinRatio(text = '') {
-  const words = String(text).split(/\s+/).filter(Boolean)
-  if (!words.length) return 1
-  return words.filter(w => /[A-Za-z]{3,}/.test(w)).length / words.length
+// कुनै पनि रोमन अक्षर भेटिए अंग्रेजी अंश मानिन्छ (छोटो संक्षेप GMT, UN आदि समेत)।
+function hasLatin(text = '') {
+  return /[A-Za-z]/.test(String(text))
 }
 
 function splitTitleBody(raw) {
@@ -313,15 +316,15 @@ async function writeArticle(article, chain, log) {
   let raw = await generate(chain, WRITE_SYSTEM, prompt, log)
   let parsed = splitTitleBody(raw)
 
-  if (latinRatio(parsed.body) > 0.05) {
+  if (hasLatin(parsed.title) || hasLatin(parsed.body)) {
     log('अंग्रेजी अंश भेटियो — नेपालीकरण पास')
-    raw = await generate(chain, POLISH_SYSTEM, `शीर्षक: ${parsed.title}\n\nसमाचार:\n${parsed.body}\n\nसबै अंग्रेजी हटाएर शुद्ध नेपालीमा पूरा समाचार फिर्ता गर्नुहोस्।`, log)
+    raw = await generate(chain, POLISH_SYSTEM, `शीर्षक: ${parsed.title}\n\nसमाचार:\n${parsed.body}\n\nसबै अंग्रेजी (GMT, UN, US जस्ता संक्षेप समेत) हटाएर शुद्ध नेपालीमा पूरा समाचार फिर्ता गर्नुहोस्।`, log)
     parsed = splitTitleBody(raw)
   }
 
   if (!parsed.title || !/[\u0900-\u097F]/.test(parsed.title)) throw new Error('शीर्षक नेपालीमा छैन')
   if ((parsed.body.match(/[\u0900-\u097F]/g) || []).length < 150) throw new Error('समाचार छोटो वा नेपाली होइन')
-  if (latinRatio(parsed.body) > 0.08) throw new Error('अंग्रेजी हटाउन सकिएन — प्रकाशन रोकियो')
+  if (hasLatin(parsed.title) || hasLatin(parsed.body)) throw new Error('अंग्रेजी हटाउन सकिएन — प्रकाशन रोकियो')
 
   return parsed
 }

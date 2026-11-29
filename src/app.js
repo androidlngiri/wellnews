@@ -477,20 +477,33 @@ async function fillServerStatus() {
 function fillFrontPage() {
   const el = document.getElementById('frontPage')
   if (!el) return
-  const f = FRONT
-  if (!f) {
-    el.innerHTML = `<div class="mast">वेलन्युज</div><div class="dateline"><span>प्रकाशित समाचार छैन</span></div><div class="kick">समाचार प्रतीक्षामा</div><h3>अटो-पाइलट चलाएर समाचार उत्पन्न गर्नुहोस्</h3><p class="deck">पाइपलाइनमा स्टोरीहरू प्रक्रिया गरेपछि यहाँ मुख्य समाचार देखिन्छ।</p>`
+
+  // FRONT पुरानो डेमो हो; वास्तविक प्रकाशित समाचारबाट पृष्ठ बनाउँछ
+  const published = STORIES.filter(s => s.st === 5)
+    .sort((a, b) => Date.parse(b.pub || 0) - Date.parse(a.pub || 0))
+  if (!FRONT && !published.length) {
+    el.innerHTML = `<div class="mast">वेलन्युज</div><div class="dateline"><span>प्रकाशित समाचार छैन</span></div><div class="kick">समाचार प्रतीक्षामा</div><h3>सर्भर पाइपलाइन सुरु हुँदैछ</h3><p class="deck">पहिलो समाचार प्रकाशित भएपछि यहाँ मुख्य समाचार देखिन्छ।</p>`
     return
   }
+
+  const lead = published[0]
+  const date = FRONT?.date || (lead
+    ? new Date(lead.pub).toLocaleDateString('ne-NP', { year: 'numeric', month: 'long', day: 'numeric' })
+    : '')
+  const kicker = FRONT?.kicker || lead?.b || 'मुख्य समाचार'
+  const head = FRONT?.head || lead?.t || ''
+  const deck = FRONT?.deck || (lead?.desc || lead?.body || '').slice(0, 200)
+  const teasers = FRONT?.teasers || published.slice(1, 5).map(s => `${s.b}: ${s.t}`)
+
   el.innerHTML = `
     <div class="mast">वेलन्युज</div>
-    <div class="dateline"><span>${FRONT.date}</span><span>${FRONT.kicker}</span></div>
-    <div class="kick">${FRONT.kicker}</div>
-    <h3>${FRONT.head}</h3>
-    <p class="deck">${FRONT.deck}</p>
+    <div class="dateline"><span>${date}</span><span>${kicker}</span></div>
+    <div class="kick">${kicker}</div>
+    <h3>${head}</h3>
+    <p class="deck">${deck}</p>
     <div class="photo"></div>
     <div class="teasers">
-      ${FRONT.teasers.map(t=>`<div class="teaser"><span>▸</span>${t}</div>`).join('')}
+      ${teasers.map(t => `<div class="teaser"><span>▸</span>${t}</div>`).join('')}
     </div>
   `
 }
