@@ -170,11 +170,10 @@ async function uploadVideo(db, bucket, filename, buf) {
 
 /* ---------- Facebook पोस्ट ---------- */
 
-function fbMessage(post, videoUrl, cfg) {
+function fbMessage(post, cfg) {
   return [
     post.title,
     post.description || '',
-    videoUrl,
     String(required(cfg, 'captions.footer'))
   ].filter(Boolean).join('\n')
 }
@@ -189,7 +188,7 @@ async function postToFacebook(env, post, videoUrl, cfg) {
     const r = await fetch(`${endpoint}?${params}`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ file_url: videoUrl, title: post.title, description: fbMessage(post, videoUrl, cfg) }),
+      body: JSON.stringify({ file_url: videoUrl, title: post.title, description: fbMessage(post, cfg) }),
       signal: AbortSignal.timeout(45_000)
     })
     const j = await r.json()
@@ -201,7 +200,7 @@ async function postToFacebook(env, post, videoUrl, cfg) {
   const form = new FormData()
   form.append('access_token', token)
   form.append('title', post.title)
-  form.append('description', fbMessage(post, videoUrl, cfg))
+  form.append('description', fbMessage(post, cfg))
   form.append('file', new Blob([await (await fetch(videoUrl)).arrayBuffer()], { type: 'video/mp4' }), 'wellnews.mp4')
   const r2 = await fetch(endpoint, { method: 'POST', body: form, signal: AbortSignal.timeout(45_000) })
   const j2 = await r2.json()
