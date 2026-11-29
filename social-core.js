@@ -82,7 +82,8 @@ function socialConfig(env) {
 
 function facebookConfig(env) {
   const pageId = String(env.FB_PAGE_ID || '').trim()
-  const token = String(env.FB_PAGE_ACCESS_TOKEN || '').trim()
+  // FB_PAGE_METADATA_TOKEN ले नयाँ (valid) page token प्रयोग गर्छ; पुरानो FB_PAGE_ACCESS_TOKEN expire हुन सक्छ।
+  const token = String(env.FB_PAGE_METADATA_TOKEN || env.FB_PAGE_ACCESS_TOKEN || '').trim()
   return { pageId, token, ready: Boolean(pageId && token) }
 }
 
