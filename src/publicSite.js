@@ -42,24 +42,46 @@ function summaryFor(s, max = 480) {
   return out || body.slice(0, max)
 }
 
-// ---------- Text-to-Speech (नेपाली) ----------
-let ttsVoice = null
-function pickVoice() {
+// ---------- Text-to-Speech (नेपाली neural — Edge TTS via /api/tts) ----------
+let browserVoice = null
+function pickBrowserVoice() {
   if (!('speechSynthesis' in window)) return null
   const voices = window.speechSynthesis.getVoices()
-  ttsVoice =
+  browserVoice =
     voices.find(v => /^ne([-_]|$)/i.test(v.lang)) ||
     voices.find(v => /nepali/i.test(v.name)) ||
     voices.find(v => /^hi([-_]|$)/i.test(v.lang)) || // देवनागरी उच्चारणको नजिकको विकल्प
     null
-  return ttsVoice
+  return browserVoice
 }
 if ('speechSynthesis' in window) {
-  pickVoice()
-  window.speechSynthesis.onvoiceschanged = pickVoice
+  pickBrowserVoice()
+  window.speechSynthesis.onvoiceschanged = pickBrowserVoice
 }
 
+function getPreferredVoice() {
+  try { return localStorage.getItem('wn:ttsVoice') === 'male' ? 'male' : 'female' } catch { return 'female' }
+}
+function setPreferredVoice(v) {
+  try { localStorage.setItem('wn:ttsVoice', v === 'male' ? 'male' : 'female') } catch { /* ignore */ }
+}
+const TTS_MOODS = ['anchor', 'excited', 'serious']
+function getPreferredMood() {
+  try { const m = localStorage.getItem('wn:ttsMood'); return TTS_MOODS.includes(m) ? m : 'anchor' } catch { return 'anchor' }
+}
+function setPreferredMood(m) {
+  try { localStorage.setItem('wn:ttsMood', TTS_MOODS.includes(m) ? m : 'anchor') } catch { /* ignore */ }
+}
+
+// ब्राउजरभित्र पनि क्यास — एकै समाचार पटकपटक डाउनलोड हुँदैन (free quota बचत)
+const audioCache = new Map()
+const audioCacheKey = (text, voice, mood) => `${voice}|${mood}|${text.slice(0, 400)}`
+
 let ttsBar = null
+let audioEl = null
+let audioUrl = null
+let ttsMode = null // 'audio' (neural) | 'browser' (fallback)
+
 function ensureTtsBar() {
   if (ttsBar) return ttsBar
   ttsBar = document.createElement('div')
@@ -76,44 +98,111 @@ function ensureTtsBar() {
     </div>
   `
   document.body.appendChild(ttsBar)
-  ttsBar.querySelector('[data-tts="toggle"]').addEventListener('click', () => {
-    if (!('speechSynthesis' in window)) return
-    if (window.speechSynthesis.paused) { window.speechSynthesis.resume(); ttsBar.querySelector('[data-tts="toggle"]').textContent = '⏸' }
-    else { window.speechSynthesis.pause(); ttsBar.querySelector('[data-tts="toggle"]').textContent = '▶' }
-  })
+  ttsBar.querySelector('[data-tts="toggle"]').addEventListener('click', togglePlayback)
   ttsBar.querySelector('[data-tts="stop"]').addEventListener('click', stopTts)
   return ttsBar
 }
 
-function stopTts() {
-  if ('speechSynthesis' in window) window.speechSynthesis.cancel()
-  if (ttsBar) { ttsBar.classList.remove('on'); ttsBar.querySelector('[data-tts="toggle"]').textContent = '⏸' }
+function setBar({ on, title, sub, toggle }) {
+  const bar = ensureTtsBar()
+  if (typeof on === 'boolean') bar.classList.toggle('on', on)
+  const t = bar.querySelector('.pubsite-ttsbar-title')
+  const s = bar.querySelector('.pubsite-ttsbar-sub')
+  const b = bar.querySelector('[data-tts="toggle"]')
+  if (title != null) t.textContent = title
+  if (sub != null) s.textContent = sub
+  if (toggle != null) { b.textContent = toggle; b.disabled = toggle === '⏳' }
 }
 
-function speak(text, title) {
-  if (!('speechSynthesis' in window)) {
-    alert('यो ब्राउजरमा आवाज सुविधा उपलब्ध छैन। कृपया Chrome वा Edge प्रयोग गर्नुहोस्।')
+function togglePlayback() {
+  const btn = ttsBar?.querySelector('[data-tts="toggle"]')
+  if (ttsMode === 'audio' && audioEl) {
+    if (audioEl.paused) { audioEl.play().catch(() => {}); if (btn) btn.textContent = '⏸' }
+    else { audioEl.pause(); if (btn) btn.textContent = '▶' }
     return
   }
-  window.speechSynthesis.cancel()
-  const bar = ensureTtsBar()
-  bar.querySelector('.pubsite-ttsbar-title').textContent = title || 'समाचार सुनिँदैछ…'
-  bar.querySelector('[data-tts="toggle"]').textContent = '⏸'
-  bar.classList.add('on')
+  if ('speechSynthesis' in window) {
+    if (window.speechSynthesis.paused) { window.speechSynthesis.resume(); if (btn) btn.textContent = '⏸' }
+    else { window.speechSynthesis.pause(); if (btn) btn.textContent = '▶' }
+  }
+}
 
+function stopTts() {
+  if (audioEl) { try { audioEl.pause() } catch { /* ignore */ } audioEl = null }
+  if (audioUrl) { try { URL.revokeObjectURL(audioUrl) } catch { /* ignore */ } audioUrl = null }
+  if ('speechSynthesis' in window) window.speechSynthesis.cancel()
+  ttsMode = null
+  if (ttsBar) {
+    ttsBar.classList.remove('on')
+    const b = ttsBar.querySelector('[data-tts="toggle"]')
+    if (b) { b.textContent = '⏸'; b.disabled = false }
+  }
+}
+
+function browserSpeak(text, title) {
+  if (!('speechSynthesis' in window)) {
+    alert('यो ब्राउजरमा आवाज सुविधा उपलब्ध छैन। कृपया Chrome वा Edge प्रयोग गर्नुहोस्।')
+    return false
+  }
+  window.speechSynthesis.cancel()
+  ttsMode = 'browser'
+  setBar({ on: true, title: title || 'समाचार', sub: 'ब्राउजर आवाज (fallback)', toggle: '⏸' })
   const u = new SpeechSynthesisUtterance(text)
-  const v = ttsVoice || pickVoice()
+  const v = browserVoice || pickBrowserVoice()
   if (v) u.voice = v
   u.lang = v ? v.lang : 'ne-NP'
   u.rate = 0.95
   u.pitch = 1
-  u.onend = () => { if (ttsBar) ttsBar.classList.remove('on') }
-  u.onerror = () => { if (ttsBar) ttsBar.classList.remove('on') }
+  u.onend = () => { if (ttsMode === 'browser') { ttsMode = null; if (ttsBar) ttsBar.classList.remove('on') } }
+  u.onerror = () => { if (ttsMode === 'browser') { ttsMode = null; if (ttsBar) ttsBar.classList.remove('on') } }
   window.speechSynthesis.speak(u)
+  return true
+}
+
+const MOOD_LABELS = { anchor: 'समाचार वाचक', excited: 'उत्साहित', serious: 'गम्भीर' }
+
+async function speak(text, title, moodOverride) {
+  stopTts()
+  const voice = getPreferredVoice()
+  const mood = TTS_MOODS.includes(moodOverride) ? moodOverride : getPreferredMood()
+  const label = MOOD_LABELS[mood]
+  setBar({
+    on: true,
+    title: title || 'समाचार',
+    sub: `${label} · ${voice === 'male' ? 'पुरुष' : 'महिला'} आवाज तयार हुँदैछ…`,
+    toggle: '⏳'
+  })
+  try {
+    const ck = audioCacheKey(text, voice, mood)
+    let blob = audioCache.get(ck)
+    if (!blob) {
+      const res = await fetch('/api/tts', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ text, voice, mood })
+      })
+      if (!res.ok) throw new Error('tts ' + res.status)
+      blob = await res.blob()
+      if (!blob || !blob.size) throw new Error('empty audio')
+      if (audioCache.size > 20) audioCache.delete(audioCache.keys().next().value)
+      audioCache.set(ck, blob)
+    }
+    audioUrl = URL.createObjectURL(blob)
+    audioEl = new Audio(audioUrl)
+    ttsMode = 'audio'
+    audioEl.onended = () => { if (ttsMode === 'audio') { ttsMode = null; if (ttsBar) ttsBar.classList.remove('on') } }
+    audioEl.onerror = () => browserSpeak(text, title)
+    setBar({ sub: `${label} · ${voice === 'male' ? 'पुरुष' : 'महिला'} आवाज · WellNews`, toggle: '⏸' })
+    await audioEl.play()
+  } catch (e) {
+    // server TTS उपलब्ध भएन → ब्राउजर आवाजमा fallback
+    browserSpeak(text, title)
+  }
 }
 
 // ---------- Full article reader (modal) ----------
 function openReader(story) {
+  stopTts()
   const overlay = document.createElement('div')
   overlay.className = 'pubsite-reader-overlay'
   const summary = summaryFor(story)
@@ -135,7 +224,14 @@ function openReader(story) {
       <div class="pubsite-listen-card">
         <div class="pubsite-listen-text">
           <b>🔊 यो समाचार सुन्नुहोस्</b>
-          <span>आवाजमा सारांश सुन्नका लागि तलको बटन थिच्नुहोस्।</span>
+          <span>प्राकृतिक नेपाली आवाजमा सारांश वा पूरा समाचार सुन्नुहोस्।</span>
+        </div>
+        <div class="pubsite-voice-toggle" role="group" aria-label="आवाज छान्नुहोस्">
+          <button data-voice="female" class="${getPreferredVoice() === 'female' ? 'on' : ''}">महिला</button>
+          <button data-voice="male" class="${getPreferredVoice() === 'male' ? 'on' : ''}">पुरुष</button>
+        </div>
+        <div class="pubsite-mood-toggle" role="group" aria-label="शैली छान्नुहोस्">
+          ${TTS_MOODS.map(m => `<button data-mood="${m}" class="${getPreferredMood() === m ? 'on' : ''}">${MOOD_LABELS[m]}</button>`).join('')}
         </div>
         <button class="pubsite-listen-btn" data-listen="summary">▶ सारांश सुन्नुहोस्</button>
         <button class="pubsite-listen-btn ghost" data-listen="full">पूरा सुन्नुहोस्</button>
@@ -164,6 +260,19 @@ function openReader(story) {
   overlay.querySelector('.pubsite-reader-close').addEventListener('click', close)
   overlay.addEventListener('click', (e) => { if (e.target === overlay) close() })
   document.addEventListener('keydown', onKey)
+
+  overlay.querySelectorAll('[data-voice]').forEach(b => {
+    b.addEventListener('click', () => {
+      setPreferredVoice(b.dataset.voice)
+      overlay.querySelectorAll('[data-voice]').forEach(x => x.classList.toggle('on', x === b))
+    })
+  })
+  overlay.querySelectorAll('[data-mood]').forEach(b => {
+    b.addEventListener('click', () => {
+      setPreferredMood(b.dataset.mood)
+      overlay.querySelectorAll('[data-mood]').forEach(x => x.classList.toggle('on', x === b))
+    })
+  })
 
   overlay.querySelector('[data-listen="summary"]')?.addEventListener('click', () => speak(summary, story.t))
   overlay.querySelector('[data-listen="full"]')?.addEventListener('click', () => speak(`${story.t}. ${story.body || summary}`, story.t))

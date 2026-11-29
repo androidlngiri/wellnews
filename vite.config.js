@@ -296,11 +296,114 @@ function llmProxy(env) {
   }
 }
 
+function ttsProxy(env) {
+  const GEMINI_VOICES = { female: 'Sulafat', male: 'Charon' }
+  const EDGE_VOICES = { female: 'ne-NP-HemkalaNeural', male: 'ne-NP-SagarNeural' }
+  const STYLES = {
+    anchor: 'calm, confident, warm and natural Nepali news anchor, expressive but measured, short natural pauses',
+    excited: 'enthusiastic, energetic and joyful news reader, excited inflection, lively pacing, natural pauses',
+    serious: 'solemn, serious and respectful news reader, slow thoughtful pacing, gentle emphasis on key facts'
+  }
+  const cache = new Map()
+  const sleep = ms => new Promise(r => setTimeout(r, ms))
+  const keyOf = s => { let h = 0; for (let i = 0; i < s.length; i++) h = ((h << 5) - h + s.charCodeAt(i)) | 0; return String(h) }
+
+  function addPauses(text, mood) {
+    let out = String(text).replace(/\s+/g, ' ').replace(/\s+।\s*/g, '। <short pause> ').trim().slice(0, 3500)
+    if (mood === 'serious') out = out.replace(/। <short pause>/g, '। <long pause>')
+    return out.replace(/\s*(<short pause>|<long pause>)\s*$/, '')
+  }
+
+  async function gemini(text, voice, mood, key) {
+    const payload = {
+      model: 'gemini-3.8-flash-tts',
+      input: [{ type: 'user_input', content: [{ type: 'text', text: addPauses(text, mood), annotations: [{ type: 'speech_metadata', style: STYLES[mood] || STYLES.anchor }] }] }],
+      response_format: { type: 'audio' },
+      generation_config: { speech_config: [{ voice: GEMINI_VOICES[voice] || 'Sulafat' }] }
+    }
+    for (let i = 0; i < 3; i++) {
+      const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/interactions?key=${key}`, {
+        method: 'POST', headers: { 'content-type': 'application/json', 'x-goog-api-key': key }, body: JSON.stringify(payload)
+      })
+      if (r.ok) {
+        const d = await r.json()
+        let b64 = d.output_audio?.data
+        if (!b64) for (const st of d.steps || []) for (const c of st.content || []) if (c.type === 'audio' && c.data) b64 = c.data
+        if (!b64) throw new Error('empty audio')
+        return { buf: Buffer.from(b64, 'base64'), mime: 'audio/wav', engine: 'gemini-3.8-tts' }
+      }
+      const raw = await r.text()
+      if (r.status === 429 || r.status >= 500) {
+        const m = raw.match(/retry in (\d+)s/i)
+        await sleep(m ? (Number(m[1]) + 1) * 1000 : 2000 * (i + 1))
+        continue
+      }
+      throw new Error(`gemini ${r.status}`)
+    }
+    throw new Error('gemini unavailable')
+  }
+
+  return {
+    name: 'wn-tts-proxy',
+    configureServer(server) {
+      server.middlewares.use('/api/tts', async (req, res) => {
+        if (req.method !== 'POST') {
+          res.statusCode = 405
+          return res.end(JSON.stringify({ error: 'POST only' }))
+        }
+        let raw = ''
+        req.on('data', c => { raw += c })
+        req.on('end', async () => {
+          try {
+            const body = JSON.parse(raw || '{}')
+            const text = String(body.text || '').replace(/\s+/g, ' ').trim().slice(0, 3500)
+            if (!text) { res.statusCode = 400; return res.end(JSON.stringify({ error: 'text required' })) }
+            const voice = body.voice === 'male' ? 'male' : 'female'
+            const mood = STYLES[body.mood] ? body.mood : 'anchor'
+            const key = keyOf(text + voice + mood)
+            const hit = cache.get(key)
+            if (hit) {
+              res.setHeader('content-type', hit.mime)
+              res.setHeader('X-TTS-Engine', hit.engine + '-cache')
+              return res.end(hit.buf)
+            }
+            let result
+            const apiKey = env.GEMINI_API_KEY || env.VITE_GEMINI_API_KEY
+            if (apiKey) { try { result = await gemini(text, voice, mood, apiKey) } catch (e) { console.warn('[tts] gemini failed:', e.message) } }
+            if (!result) {
+              const mod = await import('msedge-tts')
+              const { MsEdgeTTS, OUTPUT_FORMAT } = mod.default || mod
+              const tts = new MsEdgeTTS()
+              await tts.setMetadata(EDGE_VOICES[voice], OUTPUT_FORMAT.AUDIO_24KHZ_96KBITRATE_MONO_MP3)
+              const { audioStream } = tts.toStream(text)
+              const chunks = []
+              await new Promise((resolve, reject) => {
+                audioStream.on('data', c => chunks.push(Buffer.from(c)))
+                audioStream.on('end', resolve)
+                audioStream.on('error', reject)
+              })
+              try { tts.close() } catch { /* ignore */ }
+              result = { buf: Buffer.concat(chunks), mime: 'audio/mpeg', engine: 'edge-neural' }
+            }
+            cache.set(key, result)
+            res.setHeader('content-type', result.mime)
+            res.setHeader('X-TTS-Engine', result.engine)
+            res.end(result.buf)
+          } catch (e) {
+            res.statusCode = 502
+            res.end(JSON.stringify({ error: e.message }))
+          }
+        })
+      })
+    }
+  }
+}
+
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, process.cwd(), '')
 
   return {
-    plugins: [rssProxy(), llmProxy(env)],
+    plugins: [rssProxy(), llmProxy(env), ttsProxy(env)],
     server: { port: 5173, strictPort: false },
     build: { outDir: 'dist', emptyOutDir: true }
   }

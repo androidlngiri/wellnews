@@ -426,6 +426,15 @@ nav{display:flex;flex-direction:column;gap:2px;margin-top:2px}
 .pubsite-listen-btn{padding:9px 16px;border-radius:8px;border:0;background:#b3172b;color:#fff;font-family:inherit;font-size:14px;font-weight:600;cursor:pointer;transition:.15s}
 .pubsite-listen-btn:hover{filter:brightness(1.08)}
 .pubsite-listen-btn.ghost{background:#fff;color:#b3172b;border:1px solid #e0b6bd}
+.pubsite-voice-toggle{display:inline-flex;border:1px solid #e0b6bd;border-radius:8px;overflow:hidden;flex:none}
+.pubsite-voice-toggle button{padding:9px 13px;border:0;background:#fff;color:#8a5a62;font-family:inherit;font-size:13.5px;font-weight:600;cursor:pointer;transition:.15s}
+.pubsite-voice-toggle button + button{border-left:1px solid #e0b6bd}
+.pubsite-voice-toggle button.on{background:#b3172b;color:#fff}
+.pubsite-mood-toggle{display:flex;flex-wrap:wrap;gap:7px;width:100%;margin-bottom:2px}
+.pubsite-mood-toggle button{padding:7px 12px;border-radius:999px;border:1px solid #e0b6bd;background:#fff;color:#8a5a62;font-family:inherit;font-size:13px;font-weight:600;cursor:pointer;transition:.15s}
+.pubsite-mood-toggle button:hover{border-color:#b3172b;color:#b3172b}
+.pubsite-mood-toggle button.on{background:#b3172b;border-color:#b3172b;color:#fff}
+.pubsite-ttsbar-btn:disabled{opacity:.55;cursor:progress}
 .pubsite-reader-body{font-size:18.5px;line-height:1.9;color:#262a30;margin-bottom:26px}
 .pubsite-reader-body p{margin:0 0 18px}
 .pubsite-reader-actions{display:flex;gap:9px;flex-wrap:wrap;padding-top:20px;border-top:1px solid #e3e0d8}
