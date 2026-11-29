@@ -5,20 +5,8 @@
  * • audio वेलन्युजको प्लेयरमा सुन्न सकिन्छ — Facebook मा Reels पोस्ट गरिँदैन
  * • retry + dedupe + token नभए "blocked"(status) राख्छ
  */
-import { createFFmpeg } from '@ffmpeg/ffmpeg'
-import fsSync from 'node:fs'
-import fs from 'node:fs/promises'
-import os from 'node:os'
-import path from 'node:path'
 import { dbConfig, dbFetch } from './pipeline-core.js'
 import { getConfigKey, required } from './server-config.js'
-import { COVER_DATA_URL } from './social-cover.js'
-
-const CORE_VERSION = '0.11.0'
-const CORE_CDN = [
-  `https://unpkg.com/@ffmpeg/core@${CORE_VERSION}/dist`,
-  `https://cdn.jsdelivr.net/npm/@ffmpeg/core@${CORE_VERSION}/dist`
-]
 
 const nowIso = () => new Date().toISOString()
 const truncate = (s, n = 280) => String(s || '').slice(0, n)
@@ -130,100 +118,6 @@ export async function queueDigestSocial({ env = process.env, digest = {}, log = 
   return { ok: true, status: row.status, id: row.id }
 }
 
-/* ---------- MP4 بنانे (ffmpeg.wasm, १ fps static cover) ---------- */
-
-async function ensureCore() {
-  const dir = path.join(os.tmpdir(), 'wn-ffmpeg-core')
-  await fs.mkdir(dir, { recursive: true })
-  const files = ['ffmpeg-core.js', 'ffmpeg-core.wasm', 'ffmpeg-core.worker.js']
-  for (const f of files) {
-    const target = path.join(dir, f)
-    try {
-      const st = await fs.stat(target)
-      if (st.size > 1000) continue
-    } catch { /* download गर्छौँ */ }
-
-    let ok = false
-    for (const base of CORE_CDN) {
-      try {
-        const r = await fetch(`${base}/${f}`, { signal: AbortSignal.timeout(30_000) })
-        if (!r.ok) continue
-        await fs.writeFile(target, Buffer.from(await r.arrayBuffer()))
-        ok = true
-        break
-      } catch { /* अर्को CDN */ }
-    }
-    if (!ok) throw new Error(`ffmpeg core डाउनलोड गर्न सकिएन: ${f}`)
-  }
-  return path.join(dir, 'ffmpeg-core.js')
-}
-
-/** ffmpeg-core लाई local file path मा fetch गर्न दिने अस्थायी प्याच */
-function patchLocalFetch() {
-  const original = globalThis.fetch
-  globalThis.fetch = (input, init) => {
-    const u = typeof input === 'string' ? input : (input instanceof URL ? input.href : (input?.url || input?.href))
-    if (u && (u.startsWith('file:') || /^[A-Za-z]:[\\/]/.test(u) || u.startsWith('/tmp/'))) {
-      try {
-        const buf = u.startsWith('file:') ? fsSync.readFileSync(new URL(u)) : fsSync.readFileSync(u)
-        return Promise.resolve(new Response(buf, { headers: { 'content-type': 'application/wasm' } }))
-      } catch (e) { return Promise.reject(e) }
-    }
-    return original(input, init)
-  }
-  return () => { globalThis.fetch = original }
-}
-
-async function makeMp4(audioUrl, log, platform) {
-  const restoreFetch = patchLocalFetch()
-  let ffmpeg
-  try {
-    const corePath = await ensureCore()
-    ffmpeg = createFFmpeg({ corePath, log: false })
-    await ffmpeg.load()
-
-    ffmpeg.FS('writeFile', 'cover.png', Buffer.from(COVER_DATA_URL.split(',')[1], 'base64'))
-    const r = await fetch(audioUrl, { signal: AbortSignal.timeout(30_000) })
-    if (!r.ok) throw new Error(`audio download: ${r.status}`)
-    ffmpeg.FS('writeFile', 'audio.mp3', new Uint8Array(await r.arrayBuffer()))
-
-    const started = Date.now()
-    await ffmpeg.run(
-      // Facebook को video processing लागि 1fps ले अपर्याप्त हुन सक्छ — 24fps मा बनाउँछौँ।
-      '-loop', '1', '-framerate', '24', '-i', 'cover.png',
-      '-i', 'audio.mp3',
-      '-c:v', 'libx264', '-tune', 'stillimage', '-preset', 'ultrafast',
-      '-c:a', 'aac', '-b:a', '128k', '-ar', '48000', '-ac', '2',
-      '-pix_fmt', 'yuv420p', '-r', '24', '-shortest',
-      'out.mp4'
-    )
-    const buf = Buffer.from(ffmpeg.FS('readFile', 'out.mp4'))
-    if (buf.subarray(4, 8).toString() !== 'ftyp') throw new Error('अमान्य MP4')
-    log(`${platform}: MP4 तयार (${Math.round(buf.length / 1024)} KB, ${Math.round((Date.now() - started) / 1000)}s)`)
-    return buf
-  } finally {
-    try { ffmpeg?.exit() } catch { /* ignore */ }
-    restoreFetch()
-  }
-}
-
-async function uploadVideo(db, bucket, filename, buf) {
-  const r = await fetch(`${db.url}/storage/v1/object/${bucket}/${filename}`, {
-    method: 'POST',
-    headers: {
-      apikey: db.key,
-      authorization: `Bearer ${db.key}`,
-      'content-type': 'video/mp4',
-      'x-upsert': 'true'
-    },
-    body: buf,
-    signal: AbortSignal.timeout(25_000)
-  })
-  const txt = await r.text()
-  if (!r.ok) throw new Error(`storage upload: ${r.status} ${txt.slice(0, 160)}`)
-  return `${db.url}/storage/v1/object/public/${bucket}/${filename}`
-}
-
 /* ---------- Facebook पोस्ट ---------- */
 
 function fbMessage(post, cfg) {
@@ -234,7 +128,7 @@ function fbMessage(post, cfg) {
   return footer && !body.includes(footer) ? `${text}\n${footer}` : text
 }
 
-/** सामान्य News Feed पोस्ट — Reels होइन। क्याप्शन/लिङ्क/कभर app_config बाट। */
+/** सामान्य News Feed पोस्ट — Reels होइन। क्याप्शन/लिङ्क app_config बाट। */
 async function postToFacebook(env, post, cfg) {
   const { pageId, token } = facebookConfig(env)
   const site = String(required(cfg, 'siteUrl'))
