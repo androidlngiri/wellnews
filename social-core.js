@@ -191,11 +191,12 @@ async function makeMp4(audioUrl, log, platform) {
 
     const started = Date.now()
     await ffmpeg.run(
-      '-loop', '1', '-framerate', '1', '-i', 'cover.png',
+      // Facebook को video processing लागि 1fps ले अपर्याप्त हुन सक्छ — 24fps मा बनाउँछौँ।
+      '-loop', '1', '-framerate', '24', '-i', 'cover.png',
       '-i', 'audio.mp3',
       '-c:v', 'libx264', '-tune', 'stillimage', '-preset', 'ultrafast',
-      '-c:a', 'aac', '-b:a', '96k', '-ar', '44100',
-      '-pix_fmt', 'yuv420p', '-r', '1', '-shortest',
+      '-c:a', 'aac', '-b:a', '128k', '-ar', '48000', '-ac', '2',
+      '-pix_fmt', 'yuv420p', '-r', '24', '-shortest',
       'out.mp4'
     )
     const buf = Buffer.from(ffmpeg.FS('readFile', 'out.mp4'))
@@ -256,14 +257,13 @@ async function uploadFacebookVideo(fb, videoUrl) {
     throw new Error(started.error?.message || `upload session: ${start.status}`)
   }
 
-  // Resumable Upload API: /upload:<session>?sig=... भन्दा graph.facebook.com मैं अपलोड गरिन्छ
-  // (rupload.facebook.com Reels API को लागि हो — त्यसले "invalid video id" दिन्छ)।
-  const uploaded = await fetch(`https://graph.facebook.com/v27.0/${started.id}`, {
+  // Resumable Upload API: /upload:<session>?sig=... मैं अपलोड गरिन्छ।
+  // graph.facebook.com लाई token र file_offset query बाट दिँदा सबैभन्दा भरपर्दो छ।
+  const uploadUrl = new URL(`https://graph.facebook.com/v27.0/${started.id}`)
+  uploadUrl.searchParams.set('access_token', token)
+  uploadUrl.searchParams.set('file_offset', '0')
+  const uploaded = await fetch(uploadUrl.toString(), {
     method: 'POST',
-    headers: {
-      Authorization: `OAuth ${token}`,
-      file_offset: '0'
-    },
     body: buf,
     signal: AbortSignal.timeout(60_000)
   })
