@@ -1,11 +1,12 @@
 /* WellNews — Live Newsroom Dashboard App (ES Module) */
 
-import { DEPTS, AGENTS, STAGES, STORIES, FEED, DESKS, REVENUE, TREND, BOARD, BREAKING, FRONT, byId, deptById, CHARTS, advanceStory, bus } from './data.js'
+import { DEPTS, AGENTS, STAGES, STORIES, FEED, DESKS, REVENUE, TREND, BOARD, BREAKING, FRONT, byId, deptById, CHARTS, advanceStory, bus, loadData } from './data.js'
 import { mountNewsPanel } from './newsPanel.js'
 import { generateDraft, refineDraft } from './llm.js'
 import { startPilot, stopPilot, togglePilot, pilotTick, pilotState, clearPilotLog, initPilot } from './autopilot.js'
 import { renderPublishView, mountPublishView } from './publish.js'
 import { getUser, getRole, isAdmin, login, logout, hasSupabase, initAuthUI } from './auth.js'
+import { supabase } from './supabase.js'
 
 let currentView = 'overview'
 let rosterFilter = 'all'
@@ -232,6 +233,12 @@ function renderOverview() {
       <div class="kpi" style="--k:#5b8def"><div class="lbl">बैठकमा</div><div class="val">${inMeet}<small>समन्वय</small></div><div class="delta">${inPipeline} पाइपलाइनमा</div></div>
       <div class="kpi" style="--k:#a37bf0"><div class="lbl">आजका भ्यु</div><div class="val">${fmtNum(CHARTS.views)}<small>युनिक ${fmtNum(CHARTS.unique)}</small></div><div class="delta">रियल-टाइम</div></div>
     </div>
+    <div class="server-status" id="serverStatus">
+      <span class="ss-dot"></span>
+      <b>सर्भर अटो-पाइलट</b>
+      <span class="ss-msg">स्थिति जाँच हुँदै…</span>
+      <button class="ss-run" id="ssRun" title="अहिले एक पटक चलाउनुहोस्">अहिले चलाउनुहोस्</button>
+    </div>
     <div class="grid2">
       <div class="card front" id="frontPage"></div>
       <div>
@@ -398,6 +405,74 @@ function renderBoard() {
   `
 }
 
+/* ---------- server pipeline status ---------- */
+function nepaliClock(iso) {
+  if (!iso) return '—'
+  const d = new Date(iso)
+  if (Number.isNaN(d.getTime())) return '—'
+  const nd = n => String(n).replace(/\d/g, ch => '०१२३४५६७८९'[Number(ch)])
+  return `${nd(d.getHours())}:${nd(String(d.getMinutes()).padStart(2, '0'))}`
+}
+
+async function fillServerStatus() {
+  const el = document.getElementById('serverStatus')
+  if (!el) return
+  const msg = el.querySelector('.ss-msg')
+  const dot = el.querySelector('.ss-dot')
+  const btn = document.getElementById('ssRun')
+  if (btn && !btn.dataset.wired) {
+    btn.dataset.wired = '1'
+    btn.addEventListener('click', async () => {
+      btn.disabled = true
+      const original = btn.textContent
+      btn.textContent = 'चलिरहेकोछ…'
+      try {
+        const headers = { 'content-type': 'application/json' }
+        if (supabase) {
+          const { data } = await supabase.auth.getSession()
+          if (data?.session?.access_token) headers.authorization = `Bearer ${data.session.access_token}`
+        }
+        const res = await fetch('/api/pipeline', {
+          method: 'POST', headers, body: JSON.stringify({ limit: 2 })
+        })
+        const d = await res.json().catch(() => ({}))
+        if (res.ok) {
+          toast('पाइपलाइन चल्यो', `<div style="margin-top:4px">${d.published || 0} नयाँ समाचार प्रकाशित</div>`, '#37a894')
+          if (d.published > 0) {
+            try { await loadData(); switchView('overview') } catch { /* ignore */ }
+          }
+        } else {
+          toast('समस्या', `<div style="margin-top:4px">${d.error || 'HTTP ' + res.status}</div>`, '#e0384a')
+        }
+        await fillServerStatus()
+      } catch (e) {
+        toast('समस्या', `<div style="margin-top:4px">${e.message}</div>`, '#e0384a')
+      } finally {
+        btn.disabled = false
+        btn.textContent = original
+      }
+    })
+  }
+
+  try {
+    const res = await fetch('/api/pipeline')
+    const d = await res.json()
+    if (!d.ok || !d.serverPipeline) {
+      dot.className = 'ss-dot bad'
+      msg.textContent = 'सर्भर सेटअप अपूरो — Supabase service_role key जाँच्नुहोस्'
+      return
+    }
+    const last = d.lastRun
+    dot.className = 'ss-dot' + (last && last.status !== 'ok' ? ' warn' : '')
+    msg.textContent = last
+      ? `अन्तिम रन ${nepaliClock(last.ran_at)} · ${last.published} प्रकाशित · ${d.publishedStories} कुल समाचार`
+      : `सक्रिय · ${d.feeds} स्रोत · अहिलेसम्म रन भएको छैन`
+  } catch {
+    dot.className = 'ss-dot bad'
+    msg.textContent = 'स्थिति जाँच गर्न सकिएन'
+  }
+}
+
 /* ---------- render helpers ---------- */
 function fillFrontPage() {
   const el = document.getElementById('frontPage')
@@ -543,7 +618,7 @@ const renderers = {
 }
 
 const afterRender = {
-  overview: () => { fillFrontPage(); fillBoardFeed(); fillBreaking(); fillLiveFeed(); fillDeskMini(); startLiveFeed(); },
+  overview: () => { fillServerStatus(); fillFrontPage(); fillBoardFeed(); fillBreaking(); fillLiveFeed(); fillDeskMini(); startLiveFeed(); },
   org: () => { document.querySelectorAll('.ceo-card,.person').forEach(el=>el.addEventListener('click',e=>{const id=e.currentTarget.dataset.id; if(id) openDrawer(renderAgentDrawer(byId[id]));})); },
   roster: () => {
     document.getElementById('rosterSearch').addEventListener('input',e=>{rosterQuery=e.target.value; switchView('roster');})

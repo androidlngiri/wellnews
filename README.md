@@ -74,6 +74,30 @@ VITE_MEDIASTACK_KEY=
 - लग प्यानलमा प्रत्येक कार्य र समय देखिन्छ
 
 अवस्था `localStorage` (`wn:autopilot`, `wn:pilotLog`) मा याद राखिन्छ — रिफ्रेस गर्दा पनि जारी रहन्छ।
+यो ब्राउजर-आधारित मोड हो: ट्याब बन्द भएपछि रोकिन्छ।
+
+## वास्तविक २४/७ स्वायत्त पाइपलाइन (सर्भर)
+
+यो मोड ब्राउजरमा निर्भर हुँदैन। `POST /api/pipeline` ले सर्भरमै सम्पूर्ण काम गर्छ:
+
+1. ८ Nepali RSS फिड फेच (server-side)
+2. URL/शीर्षकबाट डुप्लिकेट हटाउनुहोस्
+3. Groq `openai/gpt-oss-120b` ले शुद्ध नेपाली शीर्षक + समाचार लेख्छ (अंग्रेजी नियन्त्रण सहित)
+4. सम्पादन/नेपालीकरण पास
+5. Supabase `stories` मा `stage = 5`, `published_at` सहित प्रकाशित
+6. `activity_feed` र `pipeline_runs` मा लग
+
+### सेटअप (एक पटक)
+
+- Vercel Environment Variables:
+  - `SUPABASE_SERVICE_ROLE_KEY` — Supabase service_role/secret key (server-only)
+  - `CRON_SECRET` — मनपर्ने लामो यादृच्छिक string
+- Supabase SQL Editor मा `supabase/migration_cron.sql` चलाउनुहोस् (`<CRON_SECRET>` लाई माथिको मानले बदल्नुहोस्)।
+
+यसले हर **१५ मिनेट**मा पाइपलाइन चलाउँछ (Supabase `pg_cron` → `pg_net`)। सबै निःशुल्क छ।
+एडमिन ड्यासबोर्डको **सर्भर अटो-पाइलट** पट्टीले अन्तिम रन, प्रकाशित गणना र म्यानुअल ट्रिगर देखाउँछ।
+
+> रेकर्ड: `GET /api/pipeline` ले स्थिति दिन्छ; `POST /api/pipeline` लाई `Authorization: Bearer <CRON_SECRET>` चाहिन्छ (लगइन गरेको एडमिनको Supabase token पनि चल्छ)।
 
 ## एजेन्टले साँच्चै लेख्ने (LLM)
 

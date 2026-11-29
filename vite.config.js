@@ -1,4 +1,5 @@
 import { defineConfig, loadEnv } from 'vite'
+import { runPipeline, pipelineStatus } from './pipeline-core.js'
 
 /** RSS allowlist */
 const RSS_HOSTS = [
@@ -399,11 +400,63 @@ function ttsProxy(env) {
   }
 }
 
+/* ---------------- autonomous pipeline (dev mirror of /api/pipeline) ---------------- */
+function pipelineProxy(env) {
+  return {
+    name: 'wn-pipeline-proxy',
+    configureServer(server) {
+      server.middlewares.use('/api/pipeline', async (req, res) => {
+        res.setHeader('content-type', 'application/json; charset=utf-8')
+
+        if (req.method === 'GET') {
+          try { return res.end(JSON.stringify(await pipelineStatus(env))) }
+          catch (e) { return res.end(JSON.stringify({ ok: false, serverPipeline: false, error: e.message })) }
+        }
+        if (req.method !== 'POST') {
+          res.statusCode = 405
+          return res.end(JSON.stringify({ error: 'GET, POST only' }))
+        }
+
+        const secret = env.CRON_SECRET
+        const viaHeader = String(req.headers.authorization || '').replace(/^Bearer\s+/i, '').trim()
+        const viaCustom = String(req.headers['x-cron-secret'] || '').trim()
+        let allowed = !secret || viaHeader === secret || viaCustom === secret
+        if (!allowed && viaHeader.startsWith('eyJ')) {
+          try {
+            const url = (env.SUPABASE_URL || env.VITE_SUPABASE_URL || '').replace(/\/$/, '')
+            const anon = env.SUPABASE_ANON_KEY || env.VITE_SUPABASE_ANON_KEY
+            const r = await fetch(`${url}/auth/v1/user`, {
+              headers: { apikey: anon, authorization: `Bearer ${viaHeader}` },
+              signal: AbortSignal.timeout(8000)
+            })
+            allowed = r.ok
+          } catch { allowed = false }
+        }
+        if (!allowed) {
+          res.statusCode = 401
+          return res.end(JSON.stringify({ error: 'unauthorized' }))
+        }
+
+        let body = {}
+        try { body = JSON.parse(await readBody(req) || '{}') } catch { /* ignore */ }
+        const limit = Math.max(1, Math.min(4, Number(body.limit) || 2))
+        const logs = []
+        const result = await runPipeline({
+          env, limit,
+          log: m => { logs.push(m); console.log('[pipeline]', m) }
+        })
+        res.statusCode = (result.ok || result.published > 0) ? 200 : 502
+        return res.end(JSON.stringify({ ...result, logs: logs.slice(-20), at: new Date().toISOString() }))
+      })
+    }
+  }
+}
+
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, process.cwd(), '')
 
   return {
-    plugins: [rssProxy(), llmProxy(env), ttsProxy(env)],
+    plugins: [rssProxy(), llmProxy(env), ttsProxy(env), pipelineProxy(env)],
     server: { port: 5173, strictPort: false },
     build: { outDir: 'dist', emptyOutDir: true }
   }

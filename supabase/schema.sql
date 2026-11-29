@@ -185,3 +185,17 @@ create index if not exists idx_stories_stage on stories(stage);
 create index if not exists idx_stories_beat on stories(beat);
 create index if not exists idx_activity_feed_created on activity_feed(created_at desc);
 create index if not exists idx_breaking_news_created on breaking_news(created_at desc);
+
+-- Server pipeline run log (GitHub Actions cron → /api/pipeline)
+create table if not exists pipeline_runs (
+  id bigint generated always as identity primary key,
+  ran_at timestamptz not null default now(),
+  fetched integer not null default 0,
+  published integer not null default 0,
+  errors integer not null default 0,
+  status text not null default 'ok',
+  detail jsonb
+);
+create index if not exists idx_pipeline_runs_ran_at on pipeline_runs(ran_at desc);
+alter table pipeline_runs enable row level security;
+create policy "pipeline runs readable" on pipeline_runs for select to anon, authenticated using (true);

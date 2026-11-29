@@ -99,6 +99,20 @@ nav{display:flex;flex-direction:column;gap:2px;margin-top:2px}
 .bump{animation:bump .45s ease}
 @keyframes bump{0%{transform:none}35%{transform:translateY(-3px) scale(1.03);color:#fff}100%{transform:none}}
 
+/* ---------- server autopilot status ---------- */
+.server-status{display:flex;align-items:center;gap:9px;flex-wrap:wrap;background:var(--ink-1);
+  border:1px solid var(--line);border-radius:10px;padding:9px 13px;margin:-4px 0 14px;
+  font-size:11.5px;color:var(--dim-2)}
+.server-status b{color:var(--ink-0,#eee);font-size:11.5px}
+.server-status .ss-msg{flex:1;min-width:180px}
+.ss-dot{width:8px;height:8px;border-radius:50%;background:var(--green);box-shadow:0 0 9px var(--green);flex:none}
+.ss-dot.warn{background:var(--gold);box-shadow:0 0 9px var(--gold)}
+.ss-dot.bad{background:var(--rose);box-shadow:0 0 9px var(--rose)}
+.server-status .ss-run{background:transparent;border:1px solid var(--line);color:var(--dim-1,#bbb);
+  border-radius:7px;padding:5px 11px;font-family:inherit;font-size:10.5px;cursor:pointer;transition:.15s}
+.server-status .ss-run:hover{border-color:var(--gold);color:var(--gold)}
+.server-status .ss-run:disabled{opacity:.55;cursor:progress}
+
 /* ---------- generic card ---------- */
 .card{background:var(--ink-1);border:1px solid var(--line);border-radius:14px;padding:15px 17px;min-width:0}
 .card-h{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:12px}
