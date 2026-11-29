@@ -91,9 +91,12 @@ export default async function handler(req, res) {
 
   let audio
   try {
-    audio = await synthesize(limited, voice, mood, env, state.cfg)
+    const synthesized = await synthesize(limited, voice, mood, env, state.cfg)
     // Gemini WAV लाई config bitrate मा MP3 बनाउँछौँ; Edge MP3 जस्ताको तस्तै फिर्ता।
-    if (audio.mime !== 'audio/mpeg') audio = toMp3(audio.buf, audio.mime, state.mp3Bitrate)
+    const mp3 = synthesized.mime !== 'audio/mpeg'
+      ? toMp3(synthesized.buf, synthesized.mime, state.mp3Bitrate)
+      : synthesized
+    audio = { ...synthesized, ...mp3, mime: 'audio/mpeg' }
   } catch (e) {
     return res.status(502).json({ error: String(e.message || e).slice(0, 300) })
   }
