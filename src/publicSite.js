@@ -31,6 +31,11 @@ const digestLabel = kind => {
 const toNepaliDigits = nepaliDigits
 const nepaliDateStr = nepaliDateFull
 const nepaliYear = () => nepaliDateShort().split(' ').pop() || ''
+const fill = (template, vars = {}) => {
+  let out = String(template || '')
+  for (const [key, value] of Object.entries(vars)) out = out.split(`{${key}}`).join(String(value))
+  return out
+}
 
 /** समाचार कहिले प्रकाशित भयो — वास्तविक published_at, नेपाल समय (बि.सं.) */
 function publishedStr(story, withDate = false) {
@@ -43,6 +48,27 @@ function publishedStr(story, withDate = false) {
   if (date === nepaliDateShort()) return [cfg('sections.today'), time].filter(Boolean).join(' ')
   if (date === nepaliDateShort(Date.now() - 86400000)) return [cfg('sections.yesterday'), time].filter(Boolean).join(' ')
   return `${withDate ? date : dayMonth}, ${time}`
+}
+
+/** कति समयअघि प्रकाशित — वास्तविक published_at बाट, सबै लेबल app_config.site.timeAgo बाट */
+function agoStr(pub) {
+  if (!pub) return ''
+  const diff = Date.now() - Date.parse(pub)
+  if (!Number.isFinite(diff) || diff < 0) return ''
+  const minutes = Math.floor(diff / 60000)
+  if (minutes < 1) return cfg('timeAgo.justNow')
+  if (minutes < 60) return fill(cfg('timeAgo.minutes'), { n: toNepaliDigits(minutes) })
+  const hours = Math.floor(minutes / 60)
+  if (hours < 24) return fill(cfg('timeAgo.hours'), { n: toNepaliDigits(hours) })
+  const days = Math.floor(hours / 24)
+  if (days < 30) return fill(cfg('timeAgo.days'), { n: toNepaliDigits(days) })
+  const months = Math.floor(days / 30)
+  if (months < 12) return fill(cfg('timeAgo.months'), { n: toNepaliDigits(months) })
+  return fill(cfg('timeAgo.years'), { n: toNepaliDigits(Math.floor(days / 365)) })
+}
+
+function pubWithAgo(story, withDate = false) {
+  return [publishedStr(story, withDate), agoStr(story?.pub)].filter(Boolean).join(' · ')
 }
 
 function publishedStories() { return STORIES.filter(s => s.st === 5) }
@@ -91,7 +117,7 @@ function fatafatBlock(d) {
         <span class="pubsite-fatafat-mark">${esc(freshMark || '◆')}</span>
         <div class="pubsite-fatafat-title">
           <b>${esc(digestLabel('fatafat'))}</b>
-          <span>${esc(publishedStr({ pub: d.created_at }))} · ${toNepaliDigits(d.headline_count || headlines.length)} ${esc(cfg('sections.news'))}</span>
+          <span>${esc(pubWithAgo({ pub: d.created_at }))} · ${toNepaliDigits(d.headline_count || headlines.length)} ${esc(cfg('sections.news'))}</span>
         </div>
         <button class="pubsite-fatafat-play" data-digest="${esc(d.id)}">▶ ${dur} ${esc(cfg('sections.listen'))}</button>
       </div>
@@ -112,7 +138,7 @@ function dailyDigestCard(d) {
       <div class="pubsite-digest-icon">${esc(icon)}</div>
       <div class="pubsite-digest-body">
         <span class="pubsite-kicker">${esc(label)}</span>
-        <h3>${esc(d.title || label)} · ${esc(publishedStr({ pub: d.created_at }))}</h3>
+        <h3>${esc(d.title || label)} · ${esc(pubWithAgo({ pub: d.created_at }))}</h3>
         <p>${toNepaliDigits(d.headline_count || (d.headlines || []).length)} ${esc(cfg('sections.news'))} · ${dur}</p>
         <div class="pubsite-digest-actions">
           <button class="pubsite-digest-play" data-digest="${esc(d.id)}">▶ ${esc(cfg('sections.listen'))}</button>
@@ -574,7 +600,7 @@ function openReader(story) {
         <div class="pubsite-byline">
           <span class="pubsite-byline-name">${esc(agentName(story))}</span>
           <span class="pubsite-dot">•</span>
-          <span title="${esc(story.pub || '')}">${publishedStr(story, true)}</span>
+          <span title="${esc(story.pub || '')}">${esc(pubWithAgo(story, true))}</span>
           <span class="pubsite-dot">•</span>
           <span>${toNepaliDigits(readTime(story))} ${esc(cfg('sections.readTime'))}</span>
         </div>
@@ -652,7 +678,7 @@ function leadBlock(s) {
       <div class="pubsite-byline">
         <span class="pubsite-byline-name">${esc(agentName(s))}</span>
         <span class="pubsite-dot">•</span>
-        <span>${publishedStr(s)}</span>
+        <span>${esc(pubWithAgo(s))}</span>
         <span class="pubsite-dot">•</span>
         <span>${toNepaliDigits(readTime(s))} ${esc(cfg('sections.readTime'))}</span>
       </div>
@@ -673,9 +699,9 @@ function cardBlock(s) {
       <div class="pubsite-byline">
         <span class="pubsite-byline-name">${esc(agentName(s))}</span>
         <span class="pubsite-dot">•</span>
-        <span>${publishedStr(s)}</span>
+        <span>${esc(pubWithAgo(s))}</span>
         <span class="pubsite-dot">•</span>
-        <span>${toNepaliDigits(readTime(s))} ${esc(cfg('sections.minutes'))}</span>
+        <span>${toNepaliDigits(readTime(s))} ${esc(cfg('sections.readTime'))}</span>
       </div>
       <div class="pubsite-card-actions">
         <button class="pubsite-readmore sm" data-id="${esc(s.id)}">${esc(cfg('sections.readMore'))} →</button>
@@ -691,7 +717,7 @@ function sideItem(s, i) {
       <span class="pubsite-side-num">${toNepaliDigits(i + 1)}</span>
       <div>
         <h3 class="pubsite-side-title">${esc(s.t)}</h3>
-        <span class="pubsite-side-meta">${esc(s.b)} · ${toNepaliDigits(readTime(s))} ${esc(cfg('sections.minutes'))}</span>
+        <span class="pubsite-side-meta">${esc(s.b)} · ${esc(pubWithAgo(s))} · ${toNepaliDigits(readTime(s))} ${esc(cfg('sections.readTime'))}</span>
       </div>
     </li>
   `
