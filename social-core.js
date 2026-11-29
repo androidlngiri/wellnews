@@ -321,13 +321,14 @@ async function legacyPostToFacebook(fb, post, videoUrl, cfg, firstError) {
   throw new Error(firstError || error || `${r2.status}: ${j2.error?.message || 'facebook upload failed'}`)
 }
 
-async function postToFacebook(env, post, videoUrl, cfg) {
+async function postToFacebook(env, post, videoUrl, cfg, log = () => {}) {
   const fb = facebookConfig(env, cfg)
   try {
     const uploaded = await uploadFacebookVideo(fb, videoUrl)
     const id = await publishFacebookVideo(uploaded, uploaded.handle, post, cfg)
     return { id, mode: 'feed-video' }
   } catch (e) {
+    log(`facebook: feed-video बाटो असफल — ${truncate(e.message || e, 180)}`)
     return legacyPostToFacebook(fb, post, videoUrl, cfg, truncate(e.message || e, 180))
   }
 }
@@ -382,7 +383,7 @@ export async function processSocialQueue({ env = process.env, limit = 1, log = (
         const filename = `video/${post.digest_id || post.id}-${Date.now().toString(36)}.mp4`
         post.video_url = await uploadVideo(db, bucket, filename, mp4)
       }
-      const published = await postToFacebook(env, post, post.video_url, cfg)
+      const published = await postToFacebook(env, post, post.video_url, cfg, log)
       await dbFetch(db, 'social_posts', {
         method: 'PATCH',
         query: `?id=eq.${encodeURIComponent(post.id)}`,
