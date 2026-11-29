@@ -1,8 +1,9 @@
 /**
  * WellNews — Facebook स्वतः प्रकाशन कोर
  * • डाइजेस्ट प्रकाशित हुनासाथ social_posts मा queue हुन्छ
- * • अर्को cron ले MP3 → static Nepali cover MP4 बनाएर Facebook Page मा पोस्ट गर्छ
+ * • अर्को cron ले MP3 → static Nepali cover MP4 बनाएर Facebook Page मा सामान्य feed video को रूपमा पोस्ट गर्छ
  * • retry + dedupe + token नभए "blocked"(status) राख्छ
+ * • Reels edge होइन — followers को News Feed मा देखिने video post चाहिन्छ
  */
 import { createFFmpeg } from '@ffmpeg/ffmpeg'
 import fsSync from 'node:fs'
@@ -80,11 +81,13 @@ function socialConfig(env) {
   return getConfigKey(env, 'social')
 }
 
-function facebookConfig(env) {
+function facebookConfig(env, cfg = {}) {
   const pageId = String(env.FB_PAGE_ID || '').trim()
   // FB_PAGE_METADATA_TOKEN ले नयाँ (valid) page token प्रयोग गर्छ; पुरानो FB_PAGE_ACCESS_TOKEN expire हुन सक्छ।
   const token = String(env.FB_PAGE_METADATA_TOKEN || env.FB_PAGE_ACCESS_TOKEN || '').trim()
-  return { pageId, token, ready: Boolean(pageId && token) }
+  // Resumable Upload API चाहिन्छ — app ID स्रोतमा नराखी app_config बाट ल्याउँछौँ।
+  const appId = String(cfg.fbAppId || '').trim()
+  return { pageId, token, appId, ready: Boolean(pageId && token && appId) }
 }
 
 /** डाइजेस्ट प्रकाशित भएपछि队列 मा हाल्छ — facebook नभए पनि blocked रेकर्ड राख्छ */
@@ -94,7 +97,7 @@ export async function queueDigestSocial({ env = process.env, digest = {}, log = 
   const platform = String(required(cfg, 'platform'))
   const captions = required(cfg, 'captions')
   const db = dbConfig(env)
-  const fb = facebookConfig(env)
+  const fb = facebookConfig(env, cfg)
 
   const existing = await dbFetch(db, 'social_posts', {
     query: `?select=id,status&digest_id=eq.${encodeURIComponent(digest.id)}&platform=eq.${platform}&limit=1`
@@ -121,7 +124,7 @@ export async function queueDigestSocial({ env = process.env, digest = {}, log = 
     status: fb.ready ? 'queued' : 'blocked',
     attempts: 0,
     next_attempt_at: nowIso(),
-    last_error: fb.ready ? null : 'FB_PAGE_ID / FB_PAGE_ACCESS_TOKEN सेट गरिएको छैन',
+    last_error: fb.ready ? null : 'FB_PAGE_ID / Facebook token / app_config.social.fbAppId सेट गरिएको छैन',
     created_at: nowIso()
   }
   await dbFetch(db, 'social_posts', { method: 'POST', body: row, prefer: 'return=minimal' })
@@ -225,19 +228,76 @@ async function uploadVideo(db, bucket, filename, buf) {
 /* ---------- Facebook पोस्ट ---------- */
 
 function fbMessage(post, cfg) {
-  return [
-    post.title,
-    post.description || '',
-    String(required(cfg, 'captions.footer'))
-  ].filter(Boolean).join('\n')
+  const footer = String(required(cfg, 'captions.footer'))
+  const body = String(post.description || '')
+  const text = [post.title, body].filter(Boolean).join('\n')
+  // queue मा footer पहिले नै छ — दोहोर्याउनुहुँदैन।
+  return footer && !body.includes(footer) ? `${text}\n${footer}` : text
 }
 
-async function postToFacebook(env, post, videoUrl, cfg) {
-  const { pageId, token } = facebookConfig(env)
+/** Resumable Upload API — file_url ले Reels बन्छ; feed video चाहिन्छ। */
+async function uploadFacebookVideo(fb, videoUrl) {
+  const { pageId, token, appId } = fb
+  const r = await fetch(videoUrl, { signal: AbortSignal.timeout(30_000) })
+  if (!r.ok) throw new Error(`video download: ${r.status}`)
+  const buf = Buffer.from(await r.arrayBuffer())
+
+  const startParams = new URLSearchParams({
+    file_name: 'wellnews.mp4',
+    file_length: String(buf.length),
+    file_type: 'video/mp4',
+    access_token: token
+  })
+  const start = await fetch(`https://graph.facebook.com/v27.0/${encodeURIComponent(appId)}/uploads?${startParams}`, {
+    method: 'POST', signal: AbortSignal.timeout(30_000)
+  })
+  const started = await start.json()
+  if (!start.ok || !started.id) {
+    throw new Error(started.error?.message || `upload session: ${start.status}`)
+  }
+
+  const uploaded = await fetch(`https://rupload.facebook.com/video-upload/v27.0/${encodeURIComponent(started.id)}`, {
+    method: 'POST',
+    headers: {
+      Authorization: `OAuth ${token}`,
+      offset: '0',
+      file_size: String(buf.length)
+    },
+    body: buf,
+    signal: AbortSignal.timeout(60_000)
+  })
+  const result = await uploaded.json().catch(() => ({}))
+  const handle = result.h || result.handle || result.video_handle
+  if (!uploaded.ok || !handle) {
+    throw new Error(result.error?.message || `video upload: ${uploaded.status}`)
+  }
+  return { handle, pageId }
+}
+
+async function publishFacebookVideo({ pageId, token }, handle, post, cfg) {
+  const params = new URLSearchParams({
+    access_token: token,
+    fbuploader_video_file_chunk: handle,
+    title: String(post.title || ''),
+    description: fbMessage(post, cfg),
+    content_category: 'NEWS',
+    published: 'true',
+    hide_from_newsfeed: 'false'
+  })
+  const r = await fetch(`https://graph-video.facebook.com/v27.0/${encodeURIComponent(pageId)}/videos?${params}`, {
+    method: 'POST', signal: AbortSignal.timeout(45_000)
+  })
+  const j = await r.json()
+  if (!r.ok || !j.id) throw new Error(j.error?.message || `facebook publish: ${r.status}`)
+  return j.id
+}
+
+/** पुरानो file_url/multipart बाटो — नयाँ resumable बाटो असफल भएमा मात्र */
+async function legacyPostToFacebook(fb, post, videoUrl, cfg, firstError) {
+  const { pageId, token } = fb
   const endpoint = `https://graph.facebook.com/${encodeURIComponent(pageId)}/videos`
   const params = new URLSearchParams({ access_token: token })
 
-  // १) file_url (सबैभन्दा सजिलो)
   try {
     const r = await fetch(`${endpoint}?${params}`, {
       method: 'POST',
@@ -247,10 +307,9 @@ async function postToFacebook(env, post, videoUrl, cfg) {
     })
     const j = await r.json()
     if (r.ok && j.id) return { id: j.id, mode: 'file_url' }
-    if (!r.ok) var firstError = `${r.status}: ${j.error?.message || JSON.stringify(j).slice(0, 160)}`
-  } catch (e) { var firstError = String(e.message).slice(0, 160) }
+    if (!r.ok) var error = `${r.status}: ${j.error?.message || JSON.stringify(j).slice(0, 160)}`
+  } catch (e) { var error = String(e.message).slice(0, 160) }
 
-  // २) multipart fallback
   const form = new FormData()
   form.append('access_token', token)
   form.append('title', post.title)
@@ -259,7 +318,18 @@ async function postToFacebook(env, post, videoUrl, cfg) {
   const r2 = await fetch(endpoint, { method: 'POST', body: form, signal: AbortSignal.timeout(45_000) })
   const j2 = await r2.json()
   if (r2.ok && j2.id) return { id: j2.id, mode: 'multipart' }
-  throw new Error(firstError || `${r2.status}: ${j2.error?.message || 'facebook upload failed'}`)
+  throw new Error(firstError || error || `${r2.status}: ${j2.error?.message || 'facebook upload failed'}`)
+}
+
+async function postToFacebook(env, post, videoUrl, cfg) {
+  const fb = facebookConfig(env, cfg)
+  try {
+    const uploaded = await uploadFacebookVideo(fb, videoUrl)
+    const id = await publishFacebookVideo(uploaded, uploaded.handle, post, cfg)
+    return { id, mode: 'feed-video' }
+  } catch (e) {
+    return legacyPostToFacebook(fb, post, videoUrl, cfg, truncate(e.message || e, 180))
+  }
 }
 
 /* ---------- Queue processor ---------- */
@@ -273,7 +343,7 @@ export async function processSocialQueue({ env = process.env, limit = 1, log = (
     throw new Error('app_config.social.maxAttempts मान्य हुनुपर्छ')
   }
   const db = dbConfig(env)
-  const fb = facebookConfig(env)
+  const fb = facebookConfig(env, cfg)
   if (!fb.ready) return { ok: true, skipped: true, reason: 'Facebook token छैन', status: 'blocked' }
 
   const quiet = quietWindow(cfg)
