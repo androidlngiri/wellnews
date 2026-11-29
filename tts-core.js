@@ -1,7 +1,7 @@
 /**
  * WellNews — साझा TTS इन्जिन (server-side)
- * Gemini 3.8 Flash TTS (भावनात्मक नेपाली) → Microsoft Edge neural (निःशुल्क fallback)
- * लामो पाठ खण्डमा बाँटेर MP3 मा जोड्ने काम पनि यहीँ हुन्छ।
+ * Gemini TTS (भावनात्मक नेपाली) → Microsoft Edge neural (निःशुल्क fallback)
+ * मोडेल, आवाज, भावना, अक्षरसीमा र bitrate सबै Supabase app_config.tts बाट।
  */
 import pkg from 'msedge-tts'
 import lamejs from 'lamejs'
@@ -9,6 +9,7 @@ import lamejs from 'lamejs'
 import MPEGMode from 'lamejs/src/js/MPEGMode.js'
 import Lame from 'lamejs/src/js/Lame.js'
 import BitStream from 'lamejs/src/js/BitStream.js'
+import { getConfigKey, required } from './server-config.js'
 
 if (typeof globalThis.MPEGMode === 'undefined') globalThis.MPEGMode = MPEGMode
 if (typeof globalThis.Lame === 'undefined') globalThis.Lame = Lame
@@ -16,32 +17,19 @@ if (typeof globalThis.BitStream === 'undefined') globalThis.BitStream = BitStrea
 
 const { MsEdgeTTS, OUTPUT_FORMAT } = pkg
 
-export const GEMINI_MODEL = 'gemini-3.8-flash-tts'
-export const MAX_CHARS = 3500
-const MP3_BITRATE = 128
-
-const GEMINI_VOICES = { female: 'Sulafat', male: 'Charon' }
-const EDGE_VOICES = { female: 'ne-NP-HemkalaNeural', male: 'ne-NP-SagarNeural' }
-
-export const MOODS = {
-  anchor: {
-    label: 'समाचार वाचक',
-    style: 'calm, confident, warm and natural Nepali news anchor, expressive but measured, short natural pauses'
-  },
-  excited: {
-    label: 'उत्साहित',
-    style: 'enthusiastic, energetic and joyful news reader, excited inflection, lively pacing, natural pauses'
-  },
-  serious: {
-    label: 'गम्भीर',
-    style: 'solemn, serious and respectful news reader, slow thoughtful pacing, gentle emphasis on key facts'
-  }
-}
+// Edge ले दिने MP3 को bitrate लाइब्रेरीको output format नामबाटै लिन्छौँ।
+const EDGE_FORMAT = OUTPUT_FORMAT.AUDIO_24KHZ_96KBITRATE_MONO_MP3
+const EDGE_BITRATE = Number(String(EDGE_FORMAT).match(/(\d+)kbitrate/i)?.[1] || 0)
 
 const sleep = ms => new Promise(r => setTimeout(r, ms))
 
-/** प्राकृतिक विरामका लागि Gemini inline tags */
-export function addPauses(text, mood = 'anchor') {
+/** app_config.tts — server-config क्यास प्रयोग गर्छ */
+export async function loadTtsConfig(env = process.env) {
+  return getConfigKey(env, 'tts')
+}
+
+/** प्राकृतिक विरामका लागि Gemini inline tags (सीमा कन्फिगबाट) */
+export function addPauses(text, mood = 'anchor', config = {}) {
   let out = String(text)
     .replace(/\s+/g, ' ')
     .replace(/\s*,\s*/g, ', ')
@@ -49,8 +37,11 @@ export function addPauses(text, mood = 'anchor') {
     .replace(/\s*\?\s*/g, '? <short pause> ')
     .replace(/<short pause>\s*(?=<short pause>)/g, '')
     .trim()
-  if (mood === 'serious') out = out.replace(/। <short pause>/g, '। <long pause>')
-  return out.replace(/\s*(<short pause>|<long pause>)\s*$/, '').slice(0, MAX_CHARS)
+  const style = String(config?.moods?.[mood]?.style || '')
+  if (/slow|solemn|serious/i.test(style)) out = out.replace(/। <short pause>/g, '। <long pause>')
+  out = out.replace(/\s*(<short pause>|<long pause>)\s*$/, '')
+  const max = Number(config?.maxChars)
+  return Number.isFinite(max) && max > 0 ? out.slice(0, max) : out
 }
 
 function extractAudio(data) {
@@ -66,21 +57,23 @@ function extractAudio(data) {
   return buf
 }
 
-export async function geminiTts(text, voice = 'female', mood = 'anchor', apiKey) {
+export async function geminiTts(text, voice = 'female', mood = 'anchor', apiKey, config = {}) {
   if (!apiKey) throw new Error('Gemini key missing')
-  const style = (MOODS[mood] || MOODS.anchor).style
+  const model = String(required(config, 'model'))
+  const style = String(required(config, `moods.${mood}.style`))
+  const geminiVoice = String(required(config, `voices.gemini.${voice}`))
   const payload = {
-    model: GEMINI_MODEL,
+    model,
     input: [{
       type: 'user_input',
       content: [{
         type: 'text',
-        text: addPauses(text, mood),
+        text: addPauses(text, mood, config),
         annotations: [{ type: 'speech_metadata', style }]
       }]
     }],
     response_format: { type: 'audio' },
-    generation_config: { speech_config: [{ voice: GEMINI_VOICES[voice] || GEMINI_VOICES.female }] }
+    generation_config: { speech_config: [{ voice: geminiVoice }] }
   }
 
   let lastErr
@@ -91,7 +84,10 @@ export async function geminiTts(text, voice = 'female', mood = 'anchor', apiKey)
       body: JSON.stringify(payload),
       signal: AbortSignal.timeout(35_000)
     })
-    if (r.ok) return { buf: extractAudio(await r.json()), mime: 'audio/wav', engine: 'gemini-3.8-tts' }
+    if (r.ok) {
+      const bitrate = Number(required(config, 'mp3Bitrate'))
+      return { buf: extractAudio(await r.json()), mime: 'audio/wav', engine: model, bitrate }
+    }
     const raw = await r.text()
     lastErr = new Error(`gemini ${r.status}: ${raw.slice(0, 180)}`)
     if (r.status === 429 || r.status >= 500) {
@@ -114,35 +110,43 @@ function collect(stream) {
   })
 }
 
-export async function edgeTts(text, voice = 'female') {
+export async function edgeTts(text, voice = 'female', config = {}) {
+  const edgeVoice = String(required(config, `voices.edge.${voice}`))
+  const max = Number(required(config, 'maxChars'))
+  if (!Number.isFinite(max) || max <= 0) throw new Error('app_config.tts.maxChars मान्य हुनुपर्छ')
   const tts = new MsEdgeTTS({ connectionTimeoutMs: 10_000, synthesisTimeoutMs: 28_000 })
   try {
-    await tts.setMetadata(EDGE_VOICES[voice] || EDGE_VOICES.female, OUTPUT_FORMAT.AUDIO_24KHZ_96KBITRATE_MONO_MP3)
-    const { audioStream } = tts.toStream(String(text).slice(0, MAX_CHARS))
+    await tts.setMetadata(edgeVoice, EDGE_FORMAT)
+    const { audioStream } = tts.toStream(String(text).slice(0, max))
     const buf = await collect(audioStream)
     if (!buf.length) throw new Error('empty audio')
-    return { buf, mime: 'audio/mpeg', engine: 'edge-neural' }
+    return { buf, mime: 'audio/mpeg', engine: edgeVoice, bitrate: EDGE_BITRATE }
   } finally {
     try { tts.close() } catch { /* ignore */ }
   }
 }
 
 /** एक खण्डको आवाज — Gemini पहिले, असफल भए Edge */
-export async function synthesize(text, voice, mood, env = process.env) {
+export async function synthesize(text, voice, mood, env = process.env, config = null) {
+  const cfg = config || await loadTtsConfig(env)
+  const chosenVoice = voice || String(required(cfg, 'defaultVoice'))
+  const chosenMood = mood || String(required(cfg, 'defaultMood'))
   const key = env.GEMINI_API_KEY || env.GOOGLE_API_KEY
   if (key) {
     try {
-      return await geminiTts(text, voice, mood, key)
+      return await geminiTts(text, chosenVoice, chosenMood, key, cfg)
     } catch (e) {
       console.warn('[tts] gemini failed, using edge:', String(e.message).slice(0, 120))
     }
   }
-  return edgeTts(text, voice)
+  return edgeTts(text, chosenVoice, cfg)
 }
 
-/** WAV (PCM) → MP3। MP3 भइसकेको भए 그대로 फिर्ता। */
-export function toMp3(buf, mime) {
-  if (mime === 'audio/mpeg') return { buf, bitrate: 96 }
+/** WAV (PCM) → MP3। MP3 भइसकेको भए जस्ताको तस्तै फिर्ता। */
+export function toMp3(buf, mime, bitrate = EDGE_BITRATE) {
+  if (mime === 'audio/mpeg') return { buf, bitrate }
+  const rate = Number(bitrate)
+  if (!Number.isFinite(rate) || rate <= 0) throw new Error('MP3 bitrate config मान्य छैन')
 
   let offset = 12
   let fmt = null
@@ -176,7 +180,7 @@ export function toMp3(buf, mime) {
     else samples[i] = Math.round((pcm.readInt16LE(i * 4) + pcm.readInt16LE(i * 4 + 2)) / 2)
   }
 
-  const encoder = new lamejs.Mp3Encoder(1, fmt.sampleRate, MP3_BITRATE)
+  const encoder = new lamejs.Mp3Encoder(1, fmt.sampleRate, rate)
   const parts = []
   const block = 1152
   for (let i = 0; i < samples.length; i += block) {
@@ -186,21 +190,23 @@ export function toMp3(buf, mime) {
   const tail = encoder.flush()
   if (tail.length) parts.push(Buffer.from(tail))
   if (!parts.length) throw new Error('MP3 encode empty')
-  return { buf: Buffer.concat(parts), bitrate: MP3_BITRATE }
+  return { buf: Buffer.concat(parts), bitrate: rate }
 }
 
-/** वाक्य-सीमामा खण्ड विभाजन (TTS को ३,५०० अक्षर सीमाभित्र) */
-export function splitForSpeech(text, max = 3200) {
+/** वाक्य-सीमामा खण्ड विभाजन (maxChars कन्फिगभित्र) */
+export function splitForSpeech(text, max) {
   const clean = String(text || '').replace(/\r/g, '').trim()
   if (!clean) return []
-  if (clean.length <= max) return [clean]
+  const cap = Number(max)
+  if (!Number.isFinite(cap) || cap <= 0) return [clean]
+  if (clean.length <= cap) return [clean]
 
   const parts = clean.split(/(?<=[।?!])\s+/)
   const chunks = []
   let cur = ''
   for (const part of parts) {
-    const p = part.length > max ? part.slice(0, max) : part
-    if ((cur + ' ' + p).trim().length > max && cur) {
+    const p = part.length > cap ? part.slice(0, cap) : part
+    if ((cur + ' ' + p).trim().length > cap && cur) {
       chunks.push(cur)
       cur = p
     } else {
@@ -213,22 +219,28 @@ export function splitForSpeech(text, max = 3200) {
 
 /**
  * पूरो बुलेटिन → एउटा MP3।
- * खण्डहरू छुट्टाछुट्टै synthesize गरेर MP3 फ्रेम जोडिन्छन्।
+ * कन्फिग एकै पटक लोड गरेर सबै खण्डहरूमा पास गर्छौँ।
  */
-export async function synthesizeSpeech({ text, voice = 'female', mood = 'anchor', env = process.env }) {
-  const chunks = splitForSpeech(String(text || '').slice(0, 12_000))
+export async function synthesizeSpeech({ text, voice, mood, env = process.env, config = null } = {}) {
+  const cfg = config || await loadTtsConfig(env)
+  const maxChars = Number(required(cfg, 'maxChars'))
+  if (!Number.isFinite(maxChars) || maxChars <= 0) throw new Error('app_config.tts.maxChars मान्य हुनुपर्छ')
+  const chosenVoice = voice || String(required(cfg, 'defaultVoice'))
+  const chosenMood = mood || String(required(cfg, 'defaultMood'))
+  const chunks = splitForSpeech(text, maxChars)
   if (!chunks.length) throw new Error('खाली पाठ')
 
   const parts = []
-  let engine = 'edge-neural'
-  let bitrate = 96
+  let engine = ''
+  let bitrate = 0
   for (const chunk of chunks) {
-    const audio = await synthesize(chunk, voice, mood, env)
-    const mp3 = toMp3(audio.buf, audio.mime)
+    const audio = await synthesize(chunk, chosenVoice, chosenMood, env, cfg)
+    const mp3 = toMp3(audio.buf, audio.mime, audio.bitrate)
     engine = audio.engine
     bitrate = mp3.bitrate
     parts.push(mp3.buf)
   }
+  if (!bitrate) throw new Error('TTS bitrate उपलब्ध छैन')
   const buf = Buffer.concat(parts)
   const durationSeconds = Math.max(1, Math.round((buf.length * 8) / (bitrate * 1000)))
   return { buf, mime: 'audio/mpeg', engine, durationSeconds, chunks: chunks.length }

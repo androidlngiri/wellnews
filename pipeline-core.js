@@ -4,46 +4,19 @@
  * Vercel /api/pipeline र Vite dev middleware दुवै यहीँबाट चल्छन्।
  */
 
-export const FEEDS = [
-  { id: 'gorkhapatra', name: 'गोरखपत्र', url: 'https://gorkhapatraonline.com/rss/', lang: 'ne' },
-  { id: 'annapurna', name: 'अन्नपूर्ण पोस्ट', url: 'https://annapurnapost.com/rss', lang: 'ne' },
-  { id: 'onlinekhabar', name: 'अनलाइन खबर', url: 'https://www.onlinekhabar.com/rss', lang: 'ne' },
-  { id: 'setopati', name: 'सेतोपाटी', url: 'https://www.setopati.com/feed', lang: 'ne' },
-  { id: 'ratopati', name: 'रतोपाटी', url: 'https://www.ratopati.com/feed', lang: 'ne' },
-  { id: 'khabarhub', name: 'खबरहब', url: 'https://khabarhub.com/rss', lang: 'ne' },
-  { id: 'dainiknepal', name: 'दैनिक नेपाल', url: 'https://dainiknepal.com/rss', lang: 'ne' },
-  { id: 'kathmandupost', name: 'काठमाडौं पोस्ट', url: 'https://kathmandupost.com/rss', lang: 'en' }
-]
+import { dbConfig, dbFetch } from './server-db.js'
+import { getFeeds, getConfigKey, getBeatConfig, loadFullConfig, required } from './server-config.js'
+import { pipelineLlmChain, callChain } from './llm-core.js'
 
-const BEAT_RULES = [
-  ['राजनीति', ['संसद', 'सरकार', 'मन्त्री', 'प्रधानमन्त्री', 'निर्वाचन', 'अदालत', 'राष्ट्रपति', 'विधेयक',
-    'election', 'parliament', 'minister', 'government', 'court', 'president', 'congress', 'ordinance', 'poll']],
-  ['अर्थतन्त्र', ['बैंक', 'बजेट', 'राजस्व', 'लगानी', 'सेयर', 'मूल्य', 'निर्यात', 'रेमिट्यान्स', 'कर', 'व्यापार',
-    'nepse', 'market', 'economy', 'business', 'investment', 'trade', 'revenue', 'budget', 'tourism', 'million', 'billion']],
-  ['खेलकुद', ['क्रिकेट', 'फुटबल', 'खेलाडी', 'प्रतियोगिता', 'ओलम्पिक', 'विश्वकप',
-    'cricket', 'football', 'sport', 'match', 'olympic', 'tournament', 'world cup']],
-  ['प्रविधि', ['प्रविधि', 'एआई', 'इन्टरनेट', 'मोबाइल', 'सफ्टवेयर', 'डिजिटल', 'स्टार्टअप',
-    'technology', 'digital', 'internet', 'software', 'startup', 'artificial intelligence']],
-  ['मनोरञ्जन', ['चलचित्र', 'कलाकार', 'गीत', 'फिल्म', 'संगीत', 'महोत्सव', 'film', 'movie', 'music', 'artist', 'concert']],
-  ['अन्तर्राष्ट्रिय', ['अमेरिका', 'भारत', 'चीन', 'संयुक्त राष्ट्र', 'युक्रेन', 'गाजा', 'इजरायल',
-    'world', 'global', 'united nations', 'ukraine', 'gaza', 'israel']],
-  ['अनुसन्धान', ['अनुसन्धान', 'छानबिन', 'भ्रष्टाचार', 'तथ्यांक', 'investigation', 'corruption', 'probe']],
-  ['समाज', ['स्वास्थ्य', 'शिक्षा', 'अस्पताल', 'बाढी', 'पहिरो', 'दुर्घटना', 'विद्यालय', 'खानेपानी',
-    'health', 'school', 'hospital', 'flood', 'landslide', 'accident', 'pollution']]
-]
+export { dbConfig, dbFetch } from './server-db.js'
 
-const BEAT_AGENT = {
-  'राजनीति': 'a9', 'अर्थतन्त्र': 'a11', 'खेलकुद': 'a15', 'प्रविधि': 'a16',
-  'मनोरञ्जन': 'a17', 'अन्तर्राष्ट्रिय': 'a14', 'अनुसन्धान': 'a8', 'समाज': 'a13'
-}
-
-function detectBeat(text = '') {
+function detectBeat(text = '', rules = []) {
   const t = String(text)
   const lower = t.toLowerCase()
-  for (const [beat, words] of BEAT_RULES) {
+  for (const [beat, words] of rules) {
     if (words.some(w => /^[a-z ]+$/.test(w) ? lower.includes(w) : t.includes(w))) return beat
   }
-  return 'समाज'
+  return rules[0]?.[0] || ''
 }
 
 /* ---------------- XML / RSS ---------------- */
@@ -100,8 +73,8 @@ function parseFeed(xml, feed, perFeed) {
   return out
 }
 
-async function fetchFeeds(perFeed, log) {
-  const results = await Promise.allSettled(FEEDS.map(async feed => {
+async function fetchFeeds(feeds, perFeed, log) {
+  const results = await Promise.allSettled(feeds.map(async feed => {
     const r = await fetch(feed.url, {
       headers: {
         'user-agent': 'Mozilla/5.0 (compatible; WellNewsBot/1.0)',
@@ -120,138 +93,47 @@ async function fetchFeeds(perFeed, log) {
     if (res.status === 'fulfilled') articles.push(...res.value)
     else errors.push(String(res.reason?.message || res.reason).slice(0, 160))
   })
-  log(`फिड: ${FEEDS.length - errors.length}/${FEEDS.length} सक्रिय, ${articles.length} लेख`)
+  log(`फिड: ${feeds.length - errors.length}/${feeds.length} सक्रिय, ${articles.length} लेख`)
   articles.sort((a, b) => Date.parse(b.publishedAt) - Date.parse(a.publishedAt))
   return { articles, errors }
 }
 
-/* ---------------- Supabase REST (service role) ---------------- */
+/* ---------------- LLM (साझा llm-core — क्रम/मोडेल Supabase बाट) ---------------- */
 
-export function dbConfig(env) {
-  const url = (env.SUPABASE_URL || env.VITE_SUPABASE_URL || '').replace(/\/$/, '')
-  const key = env.SUPABASE_SERVICE_ROLE_KEY || env.SUPABASE_SECRET_KEY || ''
-  if (!url || !key) throw new Error('SUPABASE_SERVICE_ROLE_key सेट गरिएको छैन')
-  return { url, key }
+/** 24/7 पाइपलाइनको क्रम — app_config.llm.pipeline बाट */
+export async function llmChain(env = process.env) {
+  return pipelineLlmChain(env)
 }
 
-export async function dbFetch(db, table, { method = 'GET', query = '', body, prefer } = {}) {
-  const r = await fetch(`${db.url}/rest/v1/${table}${query}`, {
-    method,
-    headers: {
-      apikey: db.key,
-      authorization: `Bearer ${db.key}`,
-      'content-type': 'application/json',
-      ...(prefer ? { prefer } : {})
-    },
-    body: body === undefined ? undefined : JSON.stringify(body),
-    signal: AbortSignal.timeout(15_000)
-  })
-  const txt = await r.text()
-  if (!r.ok) throw new Error(`db ${table}: ${r.status} ${txt.slice(0, 180)}`)
-  return txt ? JSON.parse(txt) : null
-}
-
-/* ---------------- LLM ---------------- */
-
-const MODELS = {
-  groq: 'openai/gpt-oss-120b',
-  gemini: 'gemini-3.7-flash',
-  openrouter: 'google/gemini-3.7-flash',
-  openai: 'gpt-4o-mini'
-}
-
-export function llmChain(env) {
-  const creds = {
-    groq: env.GROQ_API_KEY,
-    gemini: env.GEMINI_API_KEY || env.GOOGLE_API_KEY,
-    openrouter: env.OPENROUTER_API_KEY,
-    openai: env.OPENAI_API_KEY
-  }
-  return ['groq', 'gemini', 'openrouter', 'openai'].filter(p => creds[p]).map(p => ({
-    provider: p, key: creds[p], model: MODELS[p]
-  }))
-}
-
-async function llmCall(cfg, system, prompt, maxTokens = 2200, temperature = 0.55) {
-  if (cfg.provider === 'gemini') {
-    const r = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/${cfg.model}:generateContent?key=${cfg.key}`,
-      {
-        method: 'POST', headers: { 'content-type': 'application/json' },
-        signal: AbortSignal.timeout(28_000),
-        body: JSON.stringify({
-          systemInstruction: { parts: [{ text: system }] },
-          contents: [{ role: 'user', parts: [{ text: prompt }] }],
-          generationConfig: { temperature, maxOutputTokens: maxTokens }
-        })
-      }
-    )
-    const j = await r.json().catch(() => ({}))
-    if (!r.ok) throw new Error(`gemini ${r.status}: ${j.error?.message || ''}`)
-    const text = (j.candidates?.[0]?.content?.parts || []).map(p => p.text || '').join('')
-    if (!text.trim()) throw new Error('gemini empty')
-    return text
-  }
-
-  const base = cfg.provider === 'groq' ? 'https://api.groq.com/openai/v1'
-    : cfg.provider === 'openrouter' ? 'https://openrouter.ai/api/v1'
-      : 'https://api.openai.com/v1'
-  const headers = { 'content-type': 'application/json', authorization: `Bearer ${cfg.key}` }
-  if (cfg.provider === 'openrouter') {
-    headers['HTTP-Referer'] = 'https://wellnews.vercel.app'
-    headers['X-Title'] = 'WellNews'
-  }
-  const r = await fetch(`${base}/chat/completions`, {
-    method: 'POST', headers, signal: AbortSignal.timeout(28_000),
-    body: JSON.stringify({
-      model: cfg.model, temperature, max_tokens: maxTokens,
-      messages: [{ role: 'system', content: system }, { role: 'user', content: prompt }]
-    })
-  })
-  const j = await r.json().catch(() => ({}))
-  if (!r.ok) throw new Error(`${cfg.provider} ${r.status}: ${j.error?.message || ''}`)
-  const text = j.choices?.[0]?.message?.content || ''
-  if (!text.trim()) throw new Error(`${cfg.provider} empty`)
+/** साझा failover/retry सहितको एकल उत्तर */
+export async function generate(chain, system, prompt, log = () => {}) {
+  const { text } = await callChain(chain, system, prompt, undefined, undefined, log)
   return text
 }
 
-export async function generate(chain, system, prompt, log) {
-  let last
-  for (const cfg of chain) {
-    try {
-      const text = await llmCall(cfg, system, prompt)
-      log(`LLM: ${cfg.provider}/${cfg.model}`)
-      return text
-    } catch (e) {
-      last = e
-      log(`LLM ${cfg.provider} असफल: ${String(e.message).slice(0, 100)}`)
-    }
+/** प्रम्प्ट टेम्प्लेटमा DB बाट आएका मानहरू भर्ने; खाली मान भएको लाइन हटाउने */
+export function renderPrompt(template, vars = {}) {
+  let out = String(template || '')
+  for (const [key, value] of Object.entries(vars)) {
+    const val = value === undefined || value === null ? '' : String(value)
+    if (!val) out = out.split('\n').filter(line => !line.includes(`{${key}}`)).join('\n')
+    else out = out.split(`{${key}}`).join(val)
   }
-  throw last || new Error('LLM chain empty')
+  return out
 }
 
 /* ---------------- Nepali text cleanup ---------------- */
 
-const NAME_FIXES = [
-  [/The Kathmandu Post/gi, 'काठमाडौं पोस्ट'], [/Kathmandu Post/gi, 'काठमाडौं पोस्ट'],
-  [/Online ?khabar/gi, 'अनलाइन खबर'], [/Seto ?pati/gi, 'सेतोपाटी'],
-  [/Annapurna Post/gi, 'अन्नपूर्ण पोस्ट'], [/Gorkhapatra/gi, 'गोरखपत्र'],
-  [/Rato ?pati/gi, 'रतोपाटी'], [/Khabar ?hub/gi, 'खबरहब'],
-  [/My ?Republica/gi, 'माइरिपब्लिका'], [/The Himalayan Times/gi, 'हिमालयन टाइम्स'],
-  [/Reuters/gi, 'रोयटर्स'], [/Associated Press/gi, 'एसोसिएटेड प्रेस'], [/AFP/gi, 'एएफपी'],
-  [/WellNews/gi, 'वेलन्युज'], [/\bGMT\b/gi, 'जीएमटी'], [/\bUTC\b/gi, 'यूटीसी'],
-  [/\bUN\b/g, 'संयुक्त राष्ट्र'], [/\bUS\b/g, 'अमेरिका'], [/\bUK\b/g, 'बेलायत'],
-  [/\bAI\b/g, 'एआई'], [/\bGDP\b/g, 'जीडीपी'], [/\bCOVID-?19\b/gi, 'कोभिड‑१९'],
-  [/\bHIV\b/g, 'एचआईभी']
-]
-
-export function cleanNepali(text = '') {
+/* रोमन→नेपाली नाम/संक्षेप प्रतिस्थापन app_config.nepaliNames बाट आउँछ। */
+export function cleanNepali(text = '', fixes = []) {
   let t = String(text)
     .replace(/```[\s\S]*?```/g, '')
     .replace(/\*\*([^*]+)\*\*/g, '$1').replace(/__([^_]+)__/g, '$1')
     .replace(/^#{1,6}\s*/gm, '').replace(/^\s*[-*•]\s+/gm, '')
     .replace(/\r/g, '')
-  for (const [re, to] of NAME_FIXES) t = t.replace(re, to)
+  for (const [pattern, to] of fixes) {
+    try { t = t.replace(new RegExp(pattern, 'gi'), to) } catch { /* invalid config ignored */ }
+  }
   // पूर्णतः रोमन लिपिको लाइन (स्रोत/क्रेडिट) हटाउँछ
   t = t.split('\n').filter(line => {
     const s = line.trim()
@@ -266,8 +148,8 @@ export function hasLatin(text = '') {
   return /[A-Za-z]/.test(String(text))
 }
 
-function splitTitleBody(raw) {
-  const text = cleanNepali(raw)
+function splitTitleBody(raw, fixes = []) {
+  const text = cleanNepali(raw, fixes)
   const lines = text.split('\n').map(s => s.trim()).filter(Boolean)
   let title = '', body = ''
   if (lines.length && lines[0].length < 150 && /[\u0900-\u097F]/.test(lines[0])) {
@@ -280,46 +162,24 @@ function splitTitleBody(raw) {
   return { title: title.replace(/[:।\s]+$/, ''), body }
 }
 
-const WRITE_SYSTEM = [
-  'तपाईं WellNews समाचार एजेन्सीका अनुभवी नेपाली पत्रकार हुनुहुन्छ। तपाईं नेपाली दैनिक पत्रिकाका पत्रकारझैँ स्वाभाविक नेपालीमा लेख्नुहुन्छ।',
-  'कडा नियम:',
-  '- पहिलो लाइनमा केवल स्वाभाविक नेपाली शीर्षक लेख्नुहोस् (अंग्रेजी शीर्षक होइन)। दोस्रो लाइन खाली छोडेर पूरा समाचार लेख्नुहोस्।',
-  '- सम्पूर्ण पाठ देवनागरी नेपालीमा मात्र लेख्नुहोस्। कुनै पनि अंग्रेजी वाक्य वा अंग्रेजी शब्द नलेख्नुहोस्।',
-  '- स्रोत नाम पनि नेपालीमा लेख्नुहोस्: "The Kathmandu Post" होइन "काठमाडौं पोस्ट", "Onlinekhabar" होइन "अनलाइन खबर"।',
-  '- शाब्दिक अनुवाद नगर्नुहोस्। नेपाली पाठक पढ्दा स्वाभाविक लाग्ने पत्रकारिता शैलीमा लेख्नुहोस्।',
-  '- व्याकरण शुद्ध: कर्ता-क्रिया मिल्नुपर्छ, काल/पक्ष सही हुनुपर्छ।',
-  '- Markdown, heading, bold, bullet, कोड फेन्स, उद्धरण चिन्ह नप्रयोग गर्नुहोस्। सादा पाठ मात्र।',
-  '- २५०–४०० शब्द। ब्युरो डेटलाइन, मुख्य तथ्य, सन्दर्भ, स्रोतको भनाइ, अन्त्य — यही संरचना।',
-  '- उपलब्ध जानकारीका आधारमा मात्र लेख्नुहोस्। नयाँ तथ्य, नाम, संख्या वा उद्धरण नबनाउनुहोस्।',
-  '- अनिश्चित दाबी "स्रोतका अनुसार" भनेर लेख्नुहोस्। कुनै निष्कर्ष नथोप्नुहोस्।'
-].join('\n')
+async function writeArticle(article, chain, config, fixes, rules, log) {
+  const prompt = renderPrompt(required(config, 'prompts.write.user'), {
+    title: article.title,
+    description: article.description,
+    source: article.source,
+    beat: detectBeat(article.title + ' ' + article.description, rules)
+  })
 
-const POLISH_SYSTEM = [
-  'तपाईं WellNews का वरिष्ठ नेपाली सम्पादक हुनुहुन्छ, व्याकरण र पत्रकारिता शैलीका विशेषज्ञ।',
-  'दिइएको समाचारको व्याकरण, वाक्य संरचना र शब्द-रूप सच्याउनुहोस्।',
-  '- कुनै पनि अंग्रेजी/रोमन लिपि भेटिए स्वाभाविक नेपाली (देवनागरी) मा बदल्नुहोस्।',
-  '- तथ्य, नाम, संख्या र अर्थ नबदल्नुहोस्; वाक्य थप्नु वा हटाउनु हुँदैन।',
-  '- पहिलो लाइन नेपाली शीर्षक नै राख्नुहोस्, त्यसपछि पूरा समाचार।',
-  '- Markdown वा चिन्ह नप्रयोग गर्नुहोस्। केवल सम्पादित समाचार फिर्ता गर्नुहोस्।'
-].join('\n')
-
-async function writeArticle(article, chain, log) {
-  const prompt = [
-    `विषय (मूल शीर्षक): ${article.title}`,
-    article.description ? `उपलब्ध जानकारी: ${article.description}` : '',
-    `स्रोत: ${article.source}`,
-    `बिट: ${detectBeat(article.title + ' ' + article.description)}`,
-    '',
-    'माथिको जानकारीमा आधारित प्रकाशनयोग्य नेपाली समाचार लेख्नुहोस्।'
-  ].filter(Boolean).join('\n')
-
-  let raw = await generate(chain, WRITE_SYSTEM, prompt, log)
-  let parsed = splitTitleBody(raw)
+  let raw = await generate(chain, required(config, 'prompts.write.system'), prompt, log)
+  let parsed = splitTitleBody(raw, fixes)
 
   if (hasLatin(parsed.title) || hasLatin(parsed.body)) {
     log('अंग्रेजी अंश भेटियो — नेपालीकरण पास')
-    raw = await generate(chain, POLISH_SYSTEM, `शीर्षक: ${parsed.title}\n\nसमाचार:\n${parsed.body}\n\nसबै अंग्रेजी (GMT, UN, US जस्ता संक्षेप समेत) हटाएर शुद्ध नेपालीमा पूरा समाचार फिर्ता गर्नुहोस्।`, log)
-    parsed = splitTitleBody(raw)
+    raw = await generate(
+      chain, required(config, 'prompts.polish.system'),
+      renderPrompt(required(config, 'prompts.polish.user'), { title: parsed.title, draft: parsed.body }), log
+    )
+    parsed = splitTitleBody(raw, fixes)
   }
 
   if (!parsed.title || !/[\u0900-\u097F]/.test(parsed.title)) throw new Error('शीर्षक नेपालीमा छैन')
@@ -341,10 +201,21 @@ export async function runPipeline({ env = process.env, limit = 2, log = () => {}
 
   try {
     db = dbConfig(env)
-    const chain = llmChain(env)
+    // डटेड required() कुञ्जीहरू रूट app_config विरुद्ध हल गर्न एकै पटक लोड गर्छौँ।
+    const [config, feeds, prompts, fixes, beats, chain] = await Promise.all([
+      loadFullConfig(env), getFeeds(env), getConfigKey(env, 'prompts'),
+      getConfigKey(env, 'nepaliNames'), getBeatConfig(env), pipelineLlmChain(env)
+    ])
+    const perFeed = Number(required(config, 'llm.pipeline.perFeed'))
+    const maxPerRun = Number(required(config, 'llm.pipeline.maxPerRun'))
+    if (!Number.isFinite(perFeed) || !Number.isFinite(maxPerRun)) {
+      throw new Error('app_config.llm.pipeline.perFeed/maxPerRun मान्य संख्या हुनुपर्छ')
+    }
     if (!chain.length) throw new Error('LLM key सेट गरिएको छैन')
+    // prompts/nepaliNames पनि DB बाटै आएको हुनुपर्छ — रूट कन्फिगसँग जोड्छौँ।
+    const appConfig = { ...config, prompts, nepaliNames: fixes }
 
-    const { articles, errors } = await fetchFeeds(6, log)
+    const { articles, errors } = await fetchFeeds(feeds, perFeed, log)
     result.errors.push(...errors)
     result.fetched = articles.length
 
@@ -354,7 +225,7 @@ export async function runPipeline({ env = process.env, limit = 2, log = () => {}
 
     let done = 0
     for (const a of articles) {
-      if (done >= Math.min(limit, 4)) break
+      if (done >= Math.min(limit, maxPerRun)) break
       if (!a.url || seenUrls.has(a.url)) continue
       const nt = String(a.title || '').toLowerCase().replace(/[^a-z0-9\u0900-\u097F]/g, '')
       if (nt && seenTitles.has(nt)) continue
@@ -362,13 +233,13 @@ export async function runPipeline({ env = process.env, limit = 2, log = () => {}
       seenTitles.add(nt)
 
       try {
-        const { title, body } = await writeArticle(a, chain, log)
-        const beat = detectBeat(title + ' ' + a.description)
+        const { title, body } = await writeArticle(a, chain, appConfig, fixes, beats.rules, log)
+        const beat = detectBeat(title + ' ' + a.description, beats.rules)
         const words = body.split(/\s+/).filter(Boolean).length
         const id = `p${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`
         const row = {
-          id, title, beat, agent_id: BEAT_AGENT[beat] || 'a13', stage: 5,
-          priority: 2, words, minutes: Math.max(1, Math.round(words / 220)),
+          id, title, beat, agent_id: beats.agents[beat] || Object.values(beats.agents)[0] || null,
+          stage: 5, priority: 2, words, minutes: Math.max(1, Math.round(words / 220)),
           source: a.source, url: a.url, description: a.description.slice(0, 400), body,
           published_at: new Date().toISOString()
         }
@@ -376,7 +247,11 @@ export async function runPipeline({ env = process.env, limit = 2, log = () => {}
         try {
           await dbFetch(db, 'activity_feed', {
             method: 'POST',
-            body: { agent_id: row.agent_id, text: `${title} — समाचार प्रकाशित`, tag: 'प्रकाशित' },
+            body: {
+              agent_id: row.agent_id,
+              text: renderPrompt(required(config, 'pipeline.activityText'), { title }),
+              tag: required(config, 'pipeline.activityTag')
+            },
             prefer: 'return=minimal'
           })
         } catch { /* activity feed optional */ }
@@ -421,15 +296,18 @@ export async function runPipeline({ env = process.env, limit = 2, log = () => {}
 
 export async function pipelineStatus(env = process.env) {
   const db = dbConfig(env)
-  const runs = await dbFetch(db, 'pipeline_runs', {
-    query: '?select=ran_at,fetched,published,errors,status,detail&order=ran_at.desc&limit=10'
-  })
-  const counts = await dbFetch(db, 'stories', { query: '?select=stage&limit=2000' })
+  const [runs, counts, feeds, chain] = await Promise.all([
+    dbFetch(db, 'pipeline_runs', {
+      query: '?select=ran_at,fetched,published,errors,status,detail&order=ran_at.desc&limit=10'
+    }),
+    dbFetch(db, 'stories', { query: '?select=stage&limit=2000' }),
+    getFeeds(env), llmChain(env)
+  ])
   return {
     ok: true,
     serverPipeline: true,
-    feeds: FEEDS.length,
-    llm: llmChain(env).map(c => c.provider),
+    feeds: feeds.length,
+    llm: chain.map(c => c.provider),
     lastRun: runs?.[0] || null,
     runs: runs || [],
     publishedStories: (counts || []).filter(s => s.stage === 5).length

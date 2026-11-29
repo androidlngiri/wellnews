@@ -3,36 +3,28 @@
  * नेपाली RSS स्रोत + वैश्विक News API बाट समाचार ल्याउने सेवा
  */
 
-// ---------- RSS स्रोतहरू ----------
-export const NEPALI_RSS_FEEDS = [
-  { id: 'gorkhapatra', name: 'गोरखपत्र', url: 'https://gorkhapatraonline.com/rss/', lang: 'ne' },
-  { id: 'annapurna', name: 'अन्नपूर्ण पोस्ट', url: 'https://annapurnapost.com/rss', lang: 'ne' },
-  { id: 'onlinekhabar', name: 'अनलाइन खबर', url: 'https://www.onlinekhabar.com/rss', lang: 'ne' },
-  { id: 'setopati', name: 'सेतोपाटी', url: 'https://www.setopati.com/feed', lang: 'ne' },
-  { id: 'ratopati', name: 'रतोपाटी', url: 'https://www.ratopati.com/feed', lang: 'ne' },
-  { id: 'khabarhub', name: 'खबरहब', url: 'https://khabarhub.com/rss', lang: 'ne' },
-  { id: 'dainiknepal', name: 'दैनिक नेपाल', url: 'https://dainiknepal.com/rss', lang: 'ne' },
-  { id: 'kathmandupost', name: 'The Kathmandu Post', url: 'https://kathmandupost.com/rss', lang: 'en' }
-]
+import { FEEDS as DB_FEEDS, CATEGORIES as DB_CATEGORIES, SOURCE_COLORS as DB_COLORS, CONFIG } from './data.js'
 
-// ---------- API कन्फिग ----------
+// ---------- RSS स्रोतहरू (Supabase बाट) ----------
+export const NEPALI_RSS_FEEDS = DB_FEEDS
+
+// ---------- API कन्फिग (Supabase app_config.newsApis बाट; env मा केवल कुञ्जी) ----------
 const ENV = import.meta.env || {}
 
-const API_CONFIG = {
-  newsapi:    { base: 'https://newsapi.org/v2',    key: ENV.VITE_NEWSAPI_KEY },
-  gnews:      { base: 'https://gnews.io/api/v4',   key: ENV.VITE_GNEWS_KEY },
-  newsdata:   { base: 'https://newsdata.io/api/1', key: ENV.VITE_NEWSDATA_KEY },
-  mediastack: { base: 'https://api.mediastack.com/v1', key: ENV.VITE_MEDIASTACK_KEY }
+function apiConfig(id) {
+  const c = CONFIG.newsApis?.[id] || {}
+  return {
+    base: typeof c.base === 'string' ? c.base : '',
+    key: typeof c.env === 'string' ? String(ENV[c.env] || '') : '',
+    label: typeof c.label === 'string' ? c.label : id
+  }
 }
 
 export function apiKeyStatus() {
-  return {
-    newsapi: !!API_CONFIG.newsapi.key,
-    gnews: !!API_CONFIG.gnews.key,
-    newsdata: !!API_CONFIG.newsdata.key,
-    mediastack: !!API_CONFIG.mediastack.key,
-    any: Object.values(API_CONFIG).some(c => !!c.key)
-  }
+  const ids = Object.keys(CONFIG.newsApis || {})
+  const status = Object.fromEntries(ids.map(id => [id, !!apiConfig(id).key]))
+  status.any = ids.some(id => status[id])
+  return status
 }
 
 // ---------- सहायक ----------
@@ -105,24 +97,13 @@ function parseFeedXML(xmlText, feed, max) {
   }).filter(a => a.title && a.url)
 }
 
-/** विकास सर्भरको /api/rss प्रयोग गर्ने, नभए सार्वजनिक proxy */
+/** RSS proxy टेम्पलेटहरू Supabase app_config.rssProxies बाट आउँछन् */
 async function fetchFeedText(feedUrl) {
-  const viaDev = `/api/rss?url=${encodeURIComponent(feedUrl)}`
-  try {
-    const res = await fetch(viaDev)
-    if (res.ok) {
-      const text = await res.text()
-      if (text && text.includes('<')) return text
-    }
-  } catch { /* विकास proxy उपलब्ध छैन */ }
-
-  const proxies = [
-    u => `https://api.allorigins.win/raw?url=${encodeURIComponent(u)}`,
-    u => `https://corsproxy.io/?${encodeURIComponent(u)}`
-  ]
-  for (const make of proxies) {
+  const templates = Array.isArray(CONFIG.rssProxies) ? CONFIG.rssProxies : []
+  for (const template of templates) {
+    if (typeof template !== 'string' || !template.includes('{url}')) continue
     try {
-      const res = await fetch(make(feedUrl))
+      const res = await fetch(template.replace('{url}', encodeURIComponent(feedUrl)))
       if (res.ok) {
         const text = await res.text()
         if (text && text.includes('<')) return text
@@ -175,55 +156,55 @@ async function getJSON(url) {
 }
 
 async function fetchNewsAPI({ category, q, language = 'en', pageSize = 30 }) {
-  const key = API_CONFIG.newsapi.key
-  if (!key) return []
-  const url = new URL(`${API_CONFIG.newsapi.base}/top-headlines`)
-  url.searchParams.set('apiKey', key)
+  const cfg = apiConfig('newsapi')
+  if (!cfg.key || !cfg.base) return []
+  const url = new URL(`${cfg.base}/top-headlines`)
+  url.searchParams.set('apiKey', cfg.key)
   url.searchParams.set('language', language)
   url.searchParams.set('pageSize', String(pageSize))
   if (category && category !== 'general') url.searchParams.set('category', category)
   if (q) url.searchParams.set('q', q)
   const data = await getJSON(url)
-  return (data.articles || []).map(a => normalise(a, 'newsapi', 'NewsAPI'))
+  return (data.articles || []).map(a => normalise(a, 'newsapi', cfg.label))
 }
 
 async function fetchGNews({ category, q, language = 'en', pageSize = 30 }) {
-  const key = API_CONFIG.gnews.key
-  if (!key) return []
-  const url = new URL(`${API_CONFIG.gnews.base}/top-headlines`)
-  url.searchParams.set('apikey', key)
+  const cfg = apiConfig('gnews')
+  if (!cfg.key || !cfg.base) return []
+  const url = new URL(`${cfg.base}/top-headlines`)
+  url.searchParams.set('apikey', cfg.key)
   url.searchParams.set('lang', language)
   url.searchParams.set('max', String(pageSize))
   if (category && category !== 'general') url.searchParams.set('category', category)
   if (q) url.searchParams.set('q', q)
   const data = await getJSON(url)
-  return (data.articles || []).map(a => normalise(a, 'gnews', 'GNews'))
+  return (data.articles || []).map(a => normalise(a, 'gnews', cfg.label))
 }
 
 async function fetchNewsData({ category, q, language = 'en', pageSize = 30 }) {
-  const key = API_CONFIG.newsdata.key
-  if (!key) return []
-  const url = new URL(`${API_CONFIG.newsdata.base}/latest`)
-  url.searchParams.set('apikey', key)
+  const cfg = apiConfig('newsdata')
+  if (!cfg.key || !cfg.base) return []
+  const url = new URL(`${cfg.base}/latest`)
+  url.searchParams.set('apikey', cfg.key)
   url.searchParams.set('language', language)
   url.searchParams.set('size', String(Math.min(pageSize, 50)))
   if (category && category !== 'general') url.searchParams.set('category', category)
   if (q) url.searchParams.set('q', q)
   const data = await getJSON(url)
-  return (data.results || []).map(a => normalise(a, 'newsdata', 'NewsData'))
+  return (data.results || []).map(a => normalise(a, 'newsdata', cfg.label))
 }
 
 async function fetchMediastack({ category, q, language = 'en', pageSize = 30 }) {
-  const key = API_CONFIG.mediastack.key
-  if (!key) return []
-  const url = new URL(`${API_CONFIG.mediastack.base}/news`)
-  url.searchParams.set('access_key', key)
+  const cfg = apiConfig('mediastack')
+  if (!cfg.key || !cfg.base) return []
+  const url = new URL(`${cfg.base}/news`)
+  url.searchParams.set('access_key', cfg.key)
   url.searchParams.set('languages', language)
   url.searchParams.set('limit', String(pageSize))
   if (category && category !== 'general') url.searchParams.set('categories', category)
   if (q) url.searchParams.set('keywords', q)
   const data = await getJSON(url)
-  return (data.data || []).map(a => normalise(a, 'mediastack', 'Mediastack'))
+  return (data.data || []).map(a => normalise(a, 'mediastack', cfg.label))
 }
 
 export async function fetchGlobalNews(options = {}) {
@@ -270,29 +251,13 @@ export async function fetchAllNews(options = {}) {
   }
 }
 
-// ---------- श्रेणी ----------
-export const CATEGORIES = [
-  { id: 'general', label: 'सामान्य' },
-  { id: 'business', label: 'व्यवसाय' },
-  { id: 'technology', label: 'प्रविधि' },
-  { id: 'sports', label: 'खेलकुद' },
-  { id: 'health', label: 'स्वास्थ्य' },
-  { id: 'science', label: 'विज्ञान' },
-  { id: 'entertainment', label: 'मनोरञ्जन' }
-]
+// ---------- श्रेणी (Supabase बाट) ----------
+export const CATEGORIES = DB_CATEGORIES
 
 export function getCategoryLabel(id) {
   return CATEGORIES.find(c => c.id === id)?.label || id
 }
 
 export function sourceColor(sourceId) {
-  const colors = {
-    gorkhapatra: '#e0384a', kantipur: '#e2b04a', annapurna: '#37a894',
-    nagarik: '#5b8def', ratopati: '#a37bf0', onlinekhabar: '#4fbf7b',
-    setopati: '#ef7a94', khabarhub: '#7d8ea1', pahilopost: '#d7a93b',
-    dainiknepal: '#e2b04a', kathmandupost: '#37a894', himalayan: '#5b8def',
-    myrepublica: '#a37bf0', newsapi: '#e0384a', gnews: '#e2b04a',
-    newsdata: '#37a894', mediastack: '#5b8def'
-  }
-  return colors[sourceId] || '#7d8ea1'
+  return DB_COLORS[sourceId] || ''
 }

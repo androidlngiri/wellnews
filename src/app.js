@@ -1,29 +1,107 @@
-/* WellNews — Live Newsroom Dashboard App (ES Module) */
+/* Newsroom dashboard app — all UI copy and colors come from app_config */
 
-import { DEPTS, AGENTS, STAGES, STORIES, FEED, DESKS, REVENUE, TREND, BOARD, BREAKING, FRONT, byId, deptById, CHARTS, advanceStory, bus, loadData } from './data.js'
+import { DEPTS, AGENTS, STAGES, STORIES, FEED, DESKS, REVENUE, TREND, BOARD, BREAKING, EXPENSES, FRONT, CONFIG, byId, deptById, CHARTS, advanceStory, bus, loadData } from './data.js'
 import { mountNewsPanel } from './newsPanel.js'
-import { generateDraft, refineDraft } from './llm.js'
-import { startPilot, stopPilot, togglePilot, pilotTick, pilotState, clearPilotLog, initPilot } from './autopilot.js'
+import { generateDraft } from './llm.js'
+import { togglePilot, pilotTick, pilotState, clearPilotLog, initPilot } from './autopilot.js'
 import { renderPublishView, mountPublishView } from './publish.js'
-import { getUser, getRole, isAdmin, login, logout, hasSupabase, initAuthUI } from './auth.js'
+import { getUser, hasSupabase, initAuthUI } from './auth.js'
 import { supabase } from './supabase.js'
-import { nepaliDigits, nepaliDateFull, nepaliDateShort, nepaliClock as nptClock } from './nepali-date.js'
+import { nepaliDigits, nepaliDateFull, nepaliDateShort, nepaliClock } from './nepali-date.js'
 
 let currentView = 'overview'
 let rosterFilter = 'all'
 let rosterQuery = ''
 let activityTimer = null
+let feedCursor = 0
+let adminStarted = false
+
+/* ---------- config helpers ---------- */
+const nested = (obj, key) => String(key || '').split('.').reduce(
+  (v, k) => (v && typeof v === 'object') ? v[k] : undefined,
+  obj
+)
+const asText = v => (typeof v === 'string' || typeof v === 'number') ? String(v) : ''
+const adminText = key => asText(nested(CONFIG.admin, key))
+const siteText = key => asText(nested(CONFIG.site, key))
+const financeText = key => asText(nested(CONFIG.finance?.labels, key))
+const chartText = key => asText(nested(CONFIG.charts?.labels, key))
+
+function configText(key) {
+  const cut = String(key || '').indexOf('.')
+  if (cut < 0) return ''
+  const root = key.slice(0, cut)
+  const rest = key.slice(cut + 1)
+  if (root === 'admin') return adminText(rest)
+  if (root === 'site') return siteText(rest)
+  if (root === 'finance') return asText(nested(CONFIG.finance, rest))
+  if (root === 'charts') return asText(nested(CONFIG.charts, rest))
+  return ''
+}
+
+function adminColor(key, cssVar) {
+  return asText(nested(CONFIG.admin?.colors, key)) || `var(${cssVar})`
+}
+
+function applyConfigColors() {
+  const map = {
+    accent: 'crimson', gold: 'gold', teal: 'teal', blue: 'blue',
+    violet: 'violet', slate: 'slate', rose: 'rose', green: 'green'
+  }
+  for (const [key, cssVar] of Object.entries(map)) {
+    const value = asText(nested(CONFIG.admin?.colors, key))
+    if (value) document.documentElement.style.setProperty(`--${cssVar}`, value)
+  }
+}
+
+function setDocumentTitle() {
+  const brand = siteText('brandLatin') || siteText('brand')
+  const isAdmin = window.location.pathname.startsWith('/admin')
+  const suffix = isAdmin ? adminText('documentTitle') : siteText('documentTitle')
+  document.title = [brand, suffix].filter(Boolean).join(' — ')
+}
+
+function applyConfigText(root = document) {
+  root.querySelectorAll('[data-config]').forEach(el => {
+    el.textContent = configText(el.dataset.config)
+  })
+  root.querySelectorAll('[data-config-placeholder]').forEach(el => {
+    el.placeholder = configText(el.dataset.configPlaceholder)
+  })
+
+  const brand = siteText('brandLatin') || siteText('brand')
+  const eyebrow = document.getElementById('eyebrow')
+  if (eyebrow) eyebrow.textContent = [brand, adminText('eyebrow')].filter(Boolean).join(' ')
+  const mark = document.getElementById('brandMark')
+  if (mark) mark.textContent = Array.from(brand)[0] || ''
+
+  const credit = adminText('front.photoCredit')
+  const creditValue = credit ? `${credit} : ${brand}` : ''
+  document.documentElement.style.setProperty('--photo-credit', `"${creditValue.replace(/"/g, '\\"')}"`)
+  setDocumentTitle()
+}
+
+/* Title is also set on the public route, where initApp() is not called. */
+let titleChecks = 0
+const titlePoll = setInterval(() => {
+  titleChecks += 1
+  if (CONFIG.site || CONFIG.admin || titleChecks >= 100) {
+    setDocumentTitle()
+    clearInterval(titlePoll)
+  }
+}, 100)
 
 /* ---------- utils ---------- */
-const fmtNum = n => n.toLocaleString('ne-NP')
-const rand = (a, b) => Math.floor(Math.random() * (b - a + 1)) + a
+const fmtNum = n => nepaliDigits(Number(n || 0).toLocaleString('en-US'))
+const currency = () => asText(CONFIG.finance?.currency)
+const money = n => [currency(), fmtNum(n)].filter(Boolean).join(' ')
 
-function toast(title, msg, color = '#e0384a') {
+function toast(title, msg, accent = adminColor('accent', '--crimson')) {
   const toasts = document.getElementById('toasts')
   const el = document.createElement('div')
   el.className = 'toast'
-  el.style.borderLeftColor = color
-  el.innerHTML = `<b>${title}</b>${msg}`
+  el.style.borderLeftColor = accent
+  el.innerHTML = `<b>${esc(title)}</b>${msg}`
   toasts.appendChild(el)
   setTimeout(() => el.remove(), 5000)
 }
@@ -44,31 +122,32 @@ function closeDrawer() {
 }
 
 function agentAvatar(a) {
-  const initials = a.name.split(' ').map(w => w[0]).slice(0,2).join('')
-  return `<div class="av" style="--c:${deptById[a.dept]?.color || '#7d8ea1'};width:28px;height:28px;border-radius:8px;font-size:10px">${initials}</div>`
+  const initials = a.name.split(' ').map(w => w[0]).slice(0, 2).join('')
+  return `<div class="av" style="--c:${deptById[a.dept]?.color || adminColor('slate', '--slate')};width:28px;height:28px;border-radius:8px;font-size:10px">${initials}</div>`
 }
 
 function statusDot(st) {
-  const map = { work:'st-work', field:'st-field', edit:'st-edit', meet:'st-meet', rest:'st-rest' }
-  return `<span class="st ${map[st]||''}"></span>`
+  const map = { work: 'st-work', field: 'st-field', edit: 'st-edit', meet: 'st-meet', rest: 'st-rest' }
+  return `<span class="st ${map[st] || ''}"></span>`
 }
 
-function agentCard(a, mode='grid') {
-  const d = deptById[a.dept]
-  const c = d?.color || '#7d8ea1'
-  const av = `<div class="av" style="--c:${c}">${a.name.split(' ').map(w=>w[0]).slice(0,2).join('')}</div>`
-  const task = a.task || 'कार्यको विवरण उपलब्ध छैन'
-  const auto = [1,2,3].map(i => `<i${a.auto>=i?' class="on"':''} style="--c:${c}"></i>`).join('')
+function agentCard(a, mode = 'grid') {
+  const c = deptById[a.dept]?.color || adminColor('slate', '--slate')
+  const av = `<div class="av" style="--c:${c}">${a.name.split(' ').map(w => w[0]).slice(0, 2).join('')}</div>`
+  const task = a.task || adminText('agent.noTask')
+  const auto = [1, 2, 3].map(i => `<i${a.auto >= i ? ' class="on"' : ''} style="--c:${c}"></i>`).join('')
+  const salaryLabel = adminText('agent.salary')
+  const salary = [salaryLabel, money(a.salary)].filter(Boolean).join(': ')
   if (mode === 'list') {
     return `<div class="agent" data-id="${a.id}" style="--c:${c}">
       <div class="agent-top">
         ${av}
-        <div class="who"><h3>${a.name}</h3><p>${a.role}</p></div>
+        <div class="who"><h3>${esc(a.name)}</h3><p>${esc(a.role)}</p></div>
         ${statusDot(a.st)}
       </div>
-      <div class="agent-task">${task}</div>
+      <div class="agent-task">${esc(task)}</div>
       <div class="agent-foot">
-        <span class="mono">वेतन: रु ${fmtNum(a.salary)}</span>
+        <span class="mono">${esc(salary)}</span>
         <div class="auto">${auto}</div>
       </div>
     </div>`
@@ -76,12 +155,12 @@ function agentCard(a, mode='grid') {
   return `<div class="agent" data-id="${a.id}" style="--c:${c}">
     <div class="agent-top">
       ${av}
-      <div class="who"><h3>${a.name}</h3><p>${a.role}</p></div>
+      <div class="who"><h3>${esc(a.name)}</h3><p>${esc(a.role)}</p></div>
       ${statusDot(a.st)}
     </div>
-    <div class="agent-task">${task}</div>
+    <div class="agent-task">${esc(task)}</div>
     <div class="agent-foot">
-      <span class="mono">रु ${fmtNum(a.salary)}</span>
+      <span class="mono">${esc(salary)}</span>
       <div class="auto">${auto}</div>
     </div>
   </div>`
@@ -89,51 +168,53 @@ function agentCard(a, mode='grid') {
 
 function renderAgentDrawer(a) {
   const d = deptById[a.dept]
-  const c = d?.color || '#7d8ea1'
-  const av = `<div class="av" style="--c:${c};width:52px;height:52px;border-radius:14px;font-size:17px">${a.name.split(' ').map(w=>w[0]).slice(0,2).join('')}</div>`
-  const sub = a.to ? byId[a.to]?.name : 'कोईन'
-  const tools = (a.tools||[]).map(t=>`<span class="chip" style="border-color:${c}40;color:${c};background:${c}15">${t}</span>`).join(' ')
-  const auto = [1,2,3].map(i => `<i${a.auto>=i?' class="on"':''} style="--c:${c}"></i>`).join('')
+  const c = d?.color || adminColor('slate', '--slate')
+  const av = `<div class="av" style="--c:${c};width:52px;height:52px;border-radius:14px;font-size:17px">${a.name.split(' ').map(w => w[0]).slice(0, 2).join('')}</div>`
+  const sub = a.to ? (byId[a.to]?.name || '') : adminText('agent.noManager')
+  const tools = (a.tools || []).map(t => `<span class="chip" style="color:${c};border-color:currentColor;background:transparent">${esc(t)}</span>`).join(' ')
+  const auto = [1, 2, 3].map(i => `<i${a.auto >= i ? ' class="on"' : ''} style="--c:${c}"></i>`).join('')
+  const levels = nested(CONFIG.admin, 'agent.levels')
+  const level = Array.isArray(levels) ? asText(levels[a.auto - 1]) : ''
   return `
     <div class="dr-top">
       ${av}
       <div>
-        <h2>${a.name}</h2>
-        <p>${a.role} · ${d?.name}</p>
+        <h2>${esc(a.name)}</h2>
+        <p>${esc(a.role)} · ${esc(d?.name || '')}</p>
       </div>
     </div>
     <div class="dr-sec">
-      <h4>चार्टर</h4>
-      <p>${a.charter}</p>
+      <h4>${adminText('agent.charter')}</h4>
+      <p>${esc(a.charter)}</p>
     </div>
     <div class="dr-sec">
-      <h4>वर्तमान कार्य</h4>
-      <p>${a.task}</p>
+      <h4>${adminText('agent.currentTask')}</h4>
+      <p>${esc(a.task)}</p>
     </div>
     <div class="dr-sec">
-      <h4>प्रतिवेदन गर्दै</h4>
-      <p>${sub}</p>
+      <h4>${adminText('agent.reportsTo')}</h4>
+      <p>${esc(sub)}</p>
     </div>
     <div class="dr-sec">
-      <h4>उपकरणहरू</h4>
+      <h4>${adminText('agent.tools')}</h4>
       <div class="chips">${tools}</div>
     </div>
     <div class="dr-sec">
-      <h4>मुख्य सूचकांक</h4>
-      <div class="kv"><span>${a.kpi?.l||'KPI'}</span><b>${a.kpi?.v||'—'}</b></div>
+      <h4>${adminText('agent.kpi')}</h4>
+      <div class="kv"><span>${esc(a.kpi?.l || adminText('agent.kpi'))}</span><b>${esc(a.kpi?.v || '')}</b></div>
     </div>
     <div class="dr-sec">
-      <h4>स्वायत्तता स्तर</h4>
+      <h4>${adminText('agent.autonomy')}</h4>
       <div class="auto" style="gap:4px">${auto}</div>
-      <p style="font-size:10px;color:var(--dim-2);margin-top:4px">${['न्यून','मध्यम','उच्च'][a.auto-1]}</p>
+      <p style="font-size:10px;color:var(--dim-2);margin-top:4px">${esc(level)}</p>
     </div>
     <div class="dr-sec">
-      <h4>वेतन</h4>
-      <p>रु ${fmtNum(a.salary)} / महिना</p>
+      <h4>${adminText('agent.salary')}</h4>
+      <p>${esc(money(a.salary))} ${esc(adminText('agent.perMonth'))}</p>
     </div>
     <div class="dr-sec">
-      <h4>मोडेल</h4>
-      <p>${a.model}</p>
+      <h4>${adminText('agent.model')}</h4>
+      <p>${esc(a.model)}</p>
     </div>
   `
 }
@@ -144,27 +225,27 @@ const esc = s => String(s ?? '')
 function openStoryDrawer(s) {
   const a = byId[s.a]
   const d = deptById[a?.dept]
-  const c = d?.color || '#7d8ea1'
-  const initials = (a?.name || '?').split(' ').map(w => w[0]).slice(0, 2).join('')
+  const c = d?.color || adminColor('slate', '--slate')
+  const initials = (a?.name ? Array.from(a.name).slice(0, 2).join('') : '')
 
   openDrawer(`
     <div class="dr-top">
-      <div class="av" style="--c:${c};width:44px;height:44px;border-radius:12px;font-size:14px">${initials}</div>
-      <div><h2 style="font-size:16px">${esc(s.t)}</h2><p>${s.b} · ${esc(a?.name || '—')}</p></div>
+      <div class="av" style="--c:${c};width:44px;height:44px;border-radius:12px;font-size:14px">${esc(initials)}</div>
+      <div><h2 style="font-size:16px">${esc(s.t)}</h2><p>${esc(s.b)} · ${esc(a?.name || '')}</p></div>
     </div>
     <div class="dr-sec">
-      <div class="kv"><span>चरण</span><b id="kvStage">${STAGES[s.st]}</b></div>
-      <div class="kv"><span>शब्द संख्या</span><b id="kvWords">${s.w ? fmtNum(s.w) : '—'}</b></div>
-      ${s.src ? `<div class="kv"><span>स्रोत</span><b>${esc(s.src)}</b></div>` : ''}
+      <div class="kv"><span>${adminText('agent.stage')}</span><b id="kvStage">${esc(STAGES[s.st] || '')}</b></div>
+      <div class="kv"><span>${adminText('agent.words')}</span><b id="kvWords">${s.w ? fmtNum(s.w) : ''}</b></div>
+      ${s.src ? `<div class="kv"><span>${adminText('agent.source')}</span><b>${esc(s.src)}</b></div>` : ''}
     </div>
     <div class="dr-sec">
-      <h4>मस्यौदा</h4>
-      <div class="draft-box" id="draftBox">${s.body ? esc(s.body) : '<span class="draft-empty">अझै मस्यौदा छैन। एजेन्टलाई लेख्न लगाउनुहोस्।</span>'}</div>
+      <h4>${adminText('agent.draft')}</h4>
+      <div class="draft-box" id="draftBox">${s.body ? esc(s.body) : `<span class="draft-empty">${adminText('agent.noDraft')}</span>`}</div>
     </div>
     <div class="dr-actions">
-      <button class="btn primary" id="btnWrite">${s.body ? 'पुनः लेख्नुहोस्' : 'एजेन्टले लेखोस्'}</button>
-      <button class="btn" id="btnAdvance" ${s.st >= 5 ? 'disabled' : ''}>अर्को चरण →</button>
-      ${s.url ? `<a class="btn" href="${esc(s.url)}" target="_blank" rel="noopener">स्रोत</a>` : ''}
+      <button class="btn primary" id="btnWrite">${s.body ? adminText('agent.rewrite') : adminText('agent.write')}</button>
+      <button class="btn" id="btnAdvance" ${s.st >= 5 ? 'disabled' : ''}>${adminText('agent.nextStage')}</button>
+      ${s.url ? `<a class="btn" href="${esc(s.url)}" target="_blank" rel="noopener">${adminText('agent.source')}</a>` : ''}
     </div>
     <div class="dr-note" id="draftNote"></div>
   `)
@@ -175,12 +256,13 @@ function openStoryDrawer(s) {
 
   writeBtn.addEventListener('click', async () => {
     writeBtn.disabled = true
-    writeBtn.textContent = 'लेख्दै...'
+    writeBtn.textContent = adminText('agent.writing')
     note.textContent = ''
     note.className = 'dr-note'
 
     try {
-      const { text, demo, provider, model, error } = await generateDraft(s, a?.name || 'संवाददाता')
+      const defaultAgent = asText(nested(CONFIG, 'prompts.write.defaultAgent'))
+      const { text, demo, provider, model, error } = await generateDraft(s, a?.name || defaultAgent)
       const words = text.split(/\s+/).filter(Boolean).length
 
       s.body = text
@@ -188,23 +270,23 @@ function openStoryDrawer(s) {
       if (s.st < 3) s.st = 3
 
       box.textContent = text
-      document.getElementById('kvStage').textContent = STAGES[s.st]
+      document.getElementById('kvStage').textContent = STAGES[s.st] || ''
       document.getElementById('kvWords').textContent = fmtNum(words)
       note.textContent = demo
-        ? `डेमो मस्यौदा — LLM key सेट गरेपछि एजेन्ट आफैं लेख्नेछ${error ? ` (${error})` : ''}`
-        : `✓ ${provider}${model ? ' · ' + model : ''} बाट लेखियो`
+        ? `${adminText('agent.demoDraft')}${error ? ` (${error})` : ''}`
+        : `${adminText('agent.writtenPrefix')}${provider}${model ? ' · ' + model : ''} ${adminText('agent.writtenBy')}`
       note.className = 'dr-note ' + (demo ? 'warn' : 'ok')
 
-      writeBtn.textContent = 'पुनः लेख्नुहोस्'
+      writeBtn.textContent = adminText('agent.rewrite')
       writeBtn.disabled = false
 
       if (currentView === 'pipeline') fillPipelineBoard()
       bus.dispatchEvent(new CustomEvent('stories', { detail: { type: 'drafted', story: s } }))
     } catch (e) {
-      note.textContent = 'त्रुटि: ' + e.message
+      note.textContent = `${adminText('agent.error')} ${e.message}`
       note.className = 'dr-note bad'
       writeBtn.disabled = false
-      writeBtn.textContent = 'पुनः प्रयास'
+      writeBtn.textContent = adminText('agent.retry')
     }
   })
 
@@ -220,46 +302,50 @@ function openStoryDrawer(s) {
 /* ---------- views ---------- */
 function renderOverview() {
   const totalAgents = AGENTS.length
-  const onField = AGENTS.filter(a=>a.st==='field').length
-  const editing = AGENTS.filter(a=>a.st==='edit').length
-  const inMeet = AGENTS.filter(a=>a.st==='meet').length
-  const published = STORIES.filter(s=>s.st===5).length
-  const inPipeline = STORIES.filter(s=>s.st>0 && s.st<5).length
+  const onField = AGENTS.filter(a => a.st === 'field').length
+  const editing = AGENTS.filter(a => a.st === 'edit').length
+  const inMeet = AGENTS.filter(a => a.st === 'meet').length
+  const published = STORIES.filter(s => s.st === 5).length
+  const inPipeline = STORIES.filter(s => s.st > 0 && s.st < 5).length
+  const viewsTarget = Number(CONFIG.charts?.target || 0)
+  const viewsDelta = viewsTarget
+    ? [chartText('target'), fmtNum(viewsTarget)].filter(Boolean).join(' ')
+    : chartText('realtime')
 
   return `
     <div class="kpis">
-      <div class="kpi" style="--k:#e0384a"><div class="lbl">सक्रिय एजेन्ट</div><div class="val">${totalAgents}<small>कुल</small></div><div class="delta">रियल-टाइम</div></div>
-      <div class="kpi" style="--k:#e2b04a"><div class="lbl">फिल्डमा</div><div class="val">${onField}<small>रिपोर्टिङ</small></div><div class="delta">लाइभ अपडेट</div></div>
-      <div class="kpi" style="--k:#37a894"><div class="lbl">सम्पादनमा</div><div class="val">${editing}<small>मस्यौदा</small></div><div class="delta">${published} प्रकाशित</div></div>
-      <div class="kpi" style="--k:#5b8def"><div class="lbl">बैठकमा</div><div class="val">${inMeet}<small>समन्वय</small></div><div class="delta">${inPipeline} पाइपलाइनमा</div></div>
-      <div class="kpi" style="--k:#a37bf0"><div class="lbl">आजका भ्यु</div><div class="val">${fmtNum(CHARTS.views)}<small>युनिक ${fmtNum(CHARTS.unique)}</small></div><div class="delta">रियल-टाइम</div></div>
+      <div class="kpi" style="--k:${adminColor('kpi.active', '--crimson')}"><div class="lbl">${adminText('kpi.activeAgents')}</div><div class="val">${nepaliDigits(totalAgents)}<small>${adminText('kpi.total')}</small></div><div class="delta">${adminText('kpi.realtime')}</div></div>
+      <div class="kpi" style="--k:${adminColor('kpi.field', '--gold')}"><div class="lbl">${adminText('kpi.onField')}</div><div class="val">${nepaliDigits(onField)}<small>${adminText('kpi.reporting')}</small></div><div class="delta">${adminText('kpi.liveUpdate')}</div></div>
+      <div class="kpi" style="--k:${adminColor('kpi.editing', '--teal')}"><div class="lbl">${adminText('kpi.editing')}</div><div class="val">${nepaliDigits(editing)}<small>${adminText('kpi.draft')}</small></div><div class="delta">${nepaliDigits(published)} ${adminText('kpi.published')}</div></div>
+      <div class="kpi" style="--k:${adminColor('kpi.meeting', '--blue')}"><div class="lbl">${adminText('kpi.inMeeting')}</div><div class="val">${nepaliDigits(inMeet)}<small>${adminText('kpi.coordination')}</small></div><div class="delta">${nepaliDigits(inPipeline)} ${adminText('kpi.inPipeline')}</div></div>
+      <div class="kpi" style="--k:${adminColor('kpi.views', '--violet')}"><div class="lbl">${adminText('kpi.todayViews')}</div><div class="val">${fmtNum(CHARTS.views)}<small>${adminText('kpi.unique')} ${fmtNum(CHARTS.unique)}</small></div><div class="delta">${viewsDelta}</div></div>
     </div>
     <div class="server-status" id="serverStatus">
       <span class="ss-dot"></span>
-      <b>सर्भर अटो-पाइलट</b>
-      <span class="ss-msg">स्थिति जाँच हुँदै…</span>
-      <button class="ss-run" id="ssRun" title="अहिले एक पटक चलाउनुहोस्">अहिले चलाउनुहोस्</button>
+      <b>${adminText('server.title')}</b>
+      <span class="ss-msg">${adminText('server.checking')}</span>
+      <button class="ss-run" id="ssRun" title="${esc(adminText('server.runTitle'))}">${adminText('server.runOnce')}</button>
     </div>
     <div class="grid2">
       <div class="card front" id="frontPage"></div>
       <div>
         <div class="card brief" style="flex:1;min-height:340px">
-          <div class="card-h"><h2>बोर्ड ब्रिफिङ</h2></div>
+          <div class="card-h"><h2>${adminText('cards.boardBriefing')}</h2></div>
           <div class="brief" id="boardFeed"></div>
         </div>
       </div>
     </div>
     <div class="grid3" style="margin-top:13px">
       <div class="card">
-        <div class="card-h"><h2>ब्रेकिङ अलर्ट</h2></div>
+        <div class="card-h"><h2>${adminText('cards.breaking')}</h2></div>
         <div class="feed" id="breakingFeed"></div>
       </div>
       <div class="card">
-        <div class="card-h"><h2>लाइभ गतिविधि फिड</h2></div>
+        <div class="card-h"><h2>${adminText('cards.liveFeed')}</h2></div>
         <div class="feed" id="liveFeed"></div>
       </div>
       <div class="card">
-        <div class="card-h"><h2>डेस्क प्रगति</h2></div>
+        <div class="card-h"><h2>${adminText('cards.deskProgress')}</h2></div>
         <div id="deskMini"></div>
       </div>
     </div>
@@ -267,27 +353,28 @@ function renderOverview() {
 }
 
 function renderOrg() {
-  const exec = AGENTS.filter(a=>a.dept==='exec')
-  const ceo = exec.find(a=>a.tier===0)
-  const otherExec = exec.filter(a=>a.tier>0)
+  const exec = AGENTS.filter(a => a.dept === 'exec')
+  const ceo = exec.find(a => a.tier === 0)
+  if (!ceo) return ''
+  const otherExec = exec.filter(a => a.tier > 0)
   let html = `
     <div class="ceo-wrap">
-      <div class="lvl-label">कार्यकारी नेतृत्व</div>
-      <div class="ceo-card" data-id="${ceo.id}" style="--c:#e0384a">
-        <div class="av" style="--c:#e0384a">${ceo.name.split(' ').map(w=>w[0]).slice(0,2).join('')}</div>
-        <div><b>${ceo.name}</b><small>${ceo.role}</small></div>
+      <div class="lvl-label">${adminText('org.executiveLeadership')}</div>
+      <div class="ceo-card" data-id="${ceo.id}" style="--c:${adminColor('accent', '--crimson')}">
+        <div class="av" style="--c:${adminColor('accent', '--crimson')}">${esc(Array.from(ceo.name).slice(0, 2).join(''))}</div>
+        <div><b>${esc(ceo.name)}</b><small>${esc(ceo.role)}</small></div>
       </div>
     </div>
     <div class="depts">
   `
-  DEPTS.filter(d=>d.id!=='exec').forEach(d => {
-    const head = AGENTS.find(a=>a.dept===d.id && a.tier===1)
-    const members = AGENTS.filter(a=>a.dept===d.id && a.tier>1)
+  DEPTS.filter(d => d.id !== 'exec').forEach(d => {
+    const head = AGENTS.find(a => a.dept === d.id && a.tier === 1)
+    const members = AGENTS.filter(a => a.dept === d.id && a.tier > 1)
     html += `
       <div class="dept" style="--c:${d.color}">
-        <div class="dept-h"><b>${d.name}</b><span class="n">${members.length+1} सदस्य</span></div>
-        ${head ? `<div class="person head" data-id="${head.id}" style="--c:${d.color}">${agentAvatar(head)}<div class="who"><div class="nm">${head.name}</div><div class="rl">${head.role}</div></div></div>` : ''}
-        ${members.map(m => `<div class="person" data-id="${m.id}" style="--c:${d.color}">${agentAvatar(m)}<div class="who"><div class="nm">${m.name}</div><div class="rl">${m.role}</div></div></div>`).join('')}
+        <div class="dept-h"><b>${esc(d.name)}</b><span class="n">${nepaliDigits(members.length + 1)} ${adminText('org.members')}</span></div>
+        ${head ? `<div class="person head" data-id="${head.id}" style="--c:${d.color}">${agentAvatar(head)}<div class="who"><div class="nm">${esc(head.name)}</div><div class="rl">${esc(head.role)}</div></div></div>` : ''}
+        ${members.map(m => `<div class="person" data-id="${m.id}" style="--c:${d.color}">${agentAvatar(m)}<div class="who"><div class="nm">${esc(m.name)}</div><div class="rl">${esc(m.role)}</div></div></div>`).join('')}
       </div>
     `
   })
@@ -303,12 +390,19 @@ function renderRoster() {
   })
   return `
     <div class="toolbar">
-      <button class="fbtn${rosterFilter==='all'?' on':''}" data-f="all">सबै</button>
-      ${DEPTS.map(d=>`<button class="fbtn${rosterFilter===d.id?' on':''}" data-f="${d.id}">${d.name}</button>`).join('')}
-      <input class="search" id="rosterSearch" placeholder="खोज्नुहोस्..." value="${rosterQuery}">
+      <button class="fbtn${rosterFilter === 'all' ? ' on' : ''}" data-f="all">${adminText('roster.all')}</button>
+      ${DEPTS.map(d => `<button class="fbtn${rosterFilter === d.id ? ' on' : ''}" data-f="${d.id}">${esc(d.name)}</button>`).join('')}
+      <input class="search" id="rosterSearch" placeholder="${esc(adminText('roster.search'))}" value="${esc(rosterQuery)}">
     </div>
     <div class="roster" id="rosterGrid">${filtered.map(agentCard).join('')}</div>
   `
+}
+
+function pilotStatusText(p) {
+  const remaining = `${nepaliDigits(p.remaining)}${adminText('pilot.storiesLeft')}`
+  if (!p.running) return `${adminText('pilot.stopped')}${remaining}`
+  if (p.busy) return adminText('pilot.busy')
+  return `${adminText('pilot.active')}${remaining}`
 }
 
 function renderPipeline() {
@@ -316,15 +410,13 @@ function renderPipeline() {
   return `
     <div class="pilot-bar">
       <div class="pilot-left">
-        <button class="btn ${p.running ? 'primary' : ''}" id="pilotToggle">${p.running ? '⏸ रोक्नुहोस्' : '▶ अटो-पाइलट सुरु'}</button>
-        <button class="btn" id="pilotOnce" ${p.busy ? 'disabled' : ''}>⏭ एक चरण चलाउनुहोस्</button>
-        <button class="btn" id="pilotClear">🧹 लग खाली</button>
-        <span class="pilot-status" id="pilotStatus">
-          ${p.running ? (p.busy ? '⚙️ काम गर्दै...' : '🟢 सक्रिय — बाँकी ' + p.remaining + ' स्टोरी') : '⚪ बन्द — बाँकी ' + p.remaining + ' स्टोरी'}
-        </span>
+        <button class="btn ${p.running ? 'primary' : ''}" id="pilotToggle">${p.running ? adminText('pilot.stop') : adminText('pilot.start')}</button>
+        <button class="btn" id="pilotOnce" ${p.busy ? 'disabled' : ''}>${adminText('pilot.once')}</button>
+        <button class="btn" id="pilotClear">${adminText('pilot.clear')}</button>
+        <span class="pilot-status" id="pilotStatus">${pilotStatusText(p)}</span>
       </div>
       <div class="pilot-log" id="pilotLog">
-        ${p.log.length ? p.log.map(e => `<div class="pilot-log-row"><span class="t">${e.time}</span><b>${esc(e.title).slice(0,46)}</b><span class="a">${esc(e.action)}</span></div>`).join('') : '<div class="pilot-log-empty">अटो-पाइलट लग यहाँ देखिन्छ।</div>'}
+        ${p.log.length ? p.log.map(e => `<div class="pilot-log-row"><span class="t">${esc(e.time)}</span><b>${esc(e.title).slice(0, 46)}</b><span class="a">${esc(e.action)}</span></div>`).join('') : `<div class="pilot-log-empty">${adminText('pilot.emptyLog')}</div>`}
       </div>
     </div>
     <div class="board-wrap">
@@ -333,63 +425,65 @@ function renderPipeline() {
   `
 }
 
+function deskCard(d) {
+  const pct = d.target ? Math.round((d.done / d.target) * 100) : 0
+  return `<div class="desk" style="--c:${d.color || adminColor('slate', '--slate')}">
+    <div class="desk-top"><span class="d"></span><b>${esc(d.name)}</b><span class="pct">${nepaliDigits(d.done)}/${nepaliDigits(d.target)}</span></div>
+    <div class="prog"><i style="width:${pct}%"></i></div>
+    <div class="sub"><span>${adminText('desks.head')}: ${esc(d.head)}</span><span>${nepaliDigits(pct)}%</span></div>
+    <div class="top-st">${esc(d.top)}</div>
+  </div>`
+}
+
 function renderDesks() {
   return `
     <div class="grid3" id="desksGrid">
-      ${DESKS.map(d => `
-        <div class="desk" style="--c:${d.color}">
-          <div class="desk-top"><span class="d"></span><b>${d.name}</b><span class="pct">${d.done}/${d.target}</span></div>
-          <div class="prog"><i style="width:${Math.round(d.done/d.target*100)}%"></i></div>
-          <div class="sub"><span>प्रमुख: ${d.head}</span><span>${Math.round(d.done/d.target*100)}%</span></div>
-          <div class="top-st">${d.top}</div>
-        </div>
-      `).join('')}
+      ${DESKS.map(deskCard).join('')}
     </div>
   `
 }
 
 function renderFinance() {
-  const monthly = 0
-  const target = 0
-  const expense = 0
-  const payroll = AGENTS.reduce((s,a)=>s+a.salary,0)
+  const finance = CONFIG.finance || {}
+  const monthly = Number(finance.monthly) || 0
+  const target = Number(finance.target) || 0
+  const expense = EXPENSES.reduce((s, e) => s + Number(e.amount || 0), 0)
+  const payroll = AGENTS.reduce((s, a) => s + Number(a.salary || 0), 0)
+  const targetLine = target
+    ? [financeText('target'), money(target), `${nepaliDigits(Math.round(monthly / target * 100))}%`].filter(Boolean).join(' · ')
+    : financeText('dataUnavailable')
   return `
     <div class="grid2">
       <div class="card">
-        <div class="card-h"><h2>मासिक राजस्व सारांश</h2></div>
-        <div class="big-kpi"><div class="l">वास्तविक राजस्व</div><div class="v">रु ${fmtNum(monthly)}</div><div class="s">${target ? 'लक्ष्य रु ' + fmtNum(target) + ' · ' + Math.round(monthly/target*100) + '%' : 'डेटा उपलब्ध छैन'}</div></div>
+        <div class="card-h"><h2>${financeText('monthlyRevenue')}</h2></div>
+        <div class="big-kpi"><div class="l">${financeText('actualRevenue')}</div><div class="v">${esc(money(monthly))}</div><div class="s">${esc(targetLine)}</div></div>
         <div style="margin-top:14px">
-          ${REVENUE.map(r=>`
+          ${REVENUE.map(r => `
             <div class="bar-row">
-              <span class="nm">${r.name}</span>
+              <span class="nm">${esc(r.name)}</span>
               <div class="bar"><i style="width:${r.pct}%"></i></div>
-              <span class="v">${r.pct}%</span>
+              <span class="v">${nepaliDigits(r.pct)}%</span>
             </div>
           `).join('')}
         </div>
       </div>
       <div class="card">
-        <div class="card-h"><h2>खर्च विवरण</h2></div>
-        <div class="big-kpi"><div class="l">कुल खर्च</div><div class="v">रु ${fmtNum(expense)}</div><div class="s">तलब: रु ${fmtNum(payroll)} · सञ्चालन: रु ${fmtNum(expense-payroll)}</div></div>
+        <div class="card-h"><h2>${financeText('expenseDetails')}</h2></div>
+        <div class="big-kpi"><div class="l">${financeText('totalExpense')}</div><div class="v">${esc(money(expense))}</div><div class="s">${financeText('payroll')}: ${esc(money(payroll))} · ${financeText('operations')}: ${esc(money(expense - payroll))}</div></div>
         <div class="tl" style="margin-top:14px">
-          ${[
-            {t:'आज ०८:००', p:'<b>दैनिक पेरोल प्रोसेस्ड</b> — रु ३.२ लाख, ३१ एजेन्ट', by:'युवराज पाण्डे'},
-            {t:'हिजो १७:३०', p:'<b>सर्भर नवीकरण इनभोइस भुक्तानी</b> — रु ४८,०००', by:'सुमन ताम्राकार'},
-            {t:'हिजो १२:००', p:'<b>विज्ञापन एजेन्सी कमिशन</b> — रु १.२ लाख', by:'स्नेहा प्रधान'},
-            {t:'२ दिन अघि', p:'<b>कार्यालय भाडा भुक्तानी</b> — रु ३.५ लाख', by:'युवराज पाण्डे'}
-          ].map(x=>`<div class="tl-item"><div class="tm">${x.t}</div><p>${x.p}</p></div>`).join('')}
+          ${EXPENSES.map(x => `<div class="tl-item"><div class="tm">${nepaliDateShort(x.at)}</div><p>${esc(x.label)}${x.by ? ' — ' + esc(x.by) : ''}${x.amount ? ' · ' + esc(money(x.amount)) : ''}</p></div>`).join('') || `<div class="empty">${financeText('expensesEmpty')}</div>`}
         </div>
       </div>
     </div>
     <div class="card" style="margin-top:13px">
-      <div class="card-h"><h2>प्रवृत्ति (६ महिना)</h2></div>
+      <div class="card-h"><h2>${financeText('trendMonths')}</h2></div>
       <div style="display:flex;align-items:flex-end;gap:8px;height:120px;padding:0 4px 4px">
-        ${TREND.map((v,i)=>`
+        ${TREND.map(v => `
           <div style="flex:1;display:flex;flex-direction:column;align-items:center">
-            <div style="width:100%;background:linear-gradient(180deg,${REVENUE[0].c},${REVENUE[1].c});border-radius:4px 4px 0 0;height:${v}%;min-height:8px"></div>
-            <span style="font-size:9px;color:var(--dim-2);margin-top:4px">${['चैत्र','बैशाख','जेठ','असार','श्रावण','भदौ'][i]}</span>
+            <div style="width:100%;background:linear-gradient(180deg,${esc(REVENUE[0]?.c || adminColor('accent', '--crimson'))},${esc(REVENUE[1]?.c || adminColor('accent', '--crimson'))});border-radius:4px 4px 0 0;height:${v.value}%;min-height:8px"></div>
+            <span style="font-size:9px;color:var(--dim-2);margin-top:4px">${esc(v.label)}</span>
           </div>
-        `).join('')}
+        `).join('') || `<div class="empty">${financeText('trendEmpty')}</div>`}
       </div>
     </div>
   `
@@ -398,23 +492,15 @@ function renderFinance() {
 function renderBoard() {
   return `
     <div class="card" style="max-width:720px">
-      <div class="card-h"><h2>बोर्ड कक्ष — हालका निर्णयहरू</h2></div>
+      <div class="card-h"><h2>${adminText('cards.boardRoom')}</h2></div>
       <div class="tl">
-        ${BOARD.map(b=>`<div class="tl-item"><div class="tm">${b.t}</div><p>${b.p}</p></div>`).join('')}
+        ${BOARD.map(b => `<div class="tl-item"><div class="tm">${esc(b.t)}</div><p>${esc(b.p)}</p></div>`).join('')}
       </div>
     </div>
   `
 }
 
 /* ---------- server pipeline status ---------- */
-function nepaliClock(iso) {
-  if (!iso) return '—'
-  const d = new Date(iso)
-  if (Number.isNaN(d.getTime())) return '—'
-  return `${nepaliDigits(d.getHours())}:${nepaliDigits(String(d.getMinutes()).padStart(2, '0'))}`
-}
-function nepaliDate(iso) { return nepaliDateShort(iso) }
-
 async function fillServerStatus() {
   const el = document.getElementById('serverStatus')
   if (!el) return
@@ -426,7 +512,7 @@ async function fillServerStatus() {
     btn.addEventListener('click', async () => {
       btn.disabled = true
       const original = btn.textContent
-      btn.textContent = 'चलिरहेकोछ…'
+      btn.textContent = adminText('server.running')
       try {
         const headers = { 'content-type': 'application/json' }
         if (supabase) {
@@ -438,16 +524,16 @@ async function fillServerStatus() {
         })
         const d = await res.json().catch(() => ({}))
         if (res.ok) {
-          toast('पाइपलाइन चल्यो', `<div style="margin-top:4px">${d.published || 0} नयाँ समाचार प्रकाशित</div>`, '#37a894')
+          toast(adminText('server.ran'), `<div style="margin-top:4px">${nepaliDigits(d.published || 0)} ${adminText('server.newStories')}</div>`, adminColor('teal', '--teal'))
           if (d.published > 0) {
-            try { await loadData(); switchView('overview') } catch { /* ignore */ }
+            try { await loadData(); applyConfigText(); switchView('overview') } catch { /* ignore */ }
           }
         } else {
-          toast('समस्या', `<div style="margin-top:4px">${d.error || 'HTTP ' + res.status}</div>`, '#e0384a')
+          toast(adminText('server.problem'), `<div style="margin-top:4px">${esc(d.error || '')}</div>`, adminColor('accent', '--crimson'))
         }
         await fillServerStatus()
       } catch (e) {
-        toast('समस्या', `<div style="margin-top:4px">${e.message}</div>`, '#e0384a')
+        toast(adminText('server.problem'), `<div style="margin-top:4px">${esc(e.message)}</div>`, adminColor('accent', '--crimson'))
       } finally {
         btn.disabled = false
         btn.textContent = original
@@ -460,17 +546,17 @@ async function fillServerStatus() {
     const d = await res.json()
     if (!d.ok || !d.serverPipeline) {
       dot.className = 'ss-dot bad'
-      msg.textContent = 'सर्भर सेटअप अपूरो — Supabase service_role key जाँच्नुहोस्'
+      msg.textContent = adminText('server.setupIncomplete')
       return
     }
     const last = d.lastRun
     dot.className = 'ss-dot' + (last && last.status !== 'ok' ? ' warn' : '')
     msg.textContent = last
-      ? `अन्तिम रन ${nepaliClock(last.ran_at)} · ${last.published} प्रकाशित · ${d.publishedStories} कुल समाचार`
-      : `सक्रिय · ${d.feeds} स्रोत · अहिलेसम्म रन भएको छैन`
+      ? `${adminText('server.lastRun')} ${nepaliClock(last.ran_at)} · ${nepaliDigits(last.published)} ${adminText('server.published')} · ${nepaliDigits(d.publishedStories)} ${adminText('server.totalStories')}`
+      : `${adminText('server.active')} · ${nepaliDigits(d.feeds)} ${adminText('server.sources')} · ${adminText('server.neverRun')}`
   } catch {
     dot.className = 'ss-dot bad'
-    msg.textContent = 'स्थिति जाँच गर्न सकिएन'
+    msg.textContent = adminText('server.statusUnavailable')
   }
 }
 
@@ -478,31 +564,31 @@ async function fillServerStatus() {
 function fillFrontPage() {
   const el = document.getElementById('frontPage')
   if (!el) return
+  const brand = siteText('brand')
 
-  // FRONT पुरानो डेमो हो; वास्तविक प्रकाशित समाचारबाट पृष्ठ बनाउँछ
   const published = STORIES.filter(s => s.st === 5)
     .sort((a, b) => Date.parse(b.pub || 0) - Date.parse(a.pub || 0))
   if (!FRONT && !published.length) {
-    el.innerHTML = `<div class="mast">वेलन्युज</div><div class="dateline"><span>प्रकाशित समाचार छैन</span></div><div class="kick">समाचार प्रतीक्षामा</div><h3>सर्भर पाइपलाइन सुरु हुँदैछ</h3><p class="deck">पहिलो समाचार प्रकाशित भएपछि यहाँ मुख्य समाचार देखिन्छ।</p>`
+    el.innerHTML = `<div class="mast">${esc(brand)}</div><div class="dateline"><span>${adminText('front.noStories')}</span></div><div class="kick">${adminText('front.waiting')}</div><h3>${adminText('front.pipelineStarting')}</h3><p class="deck">${adminText('front.emptyDeck')}</p>`
     return
   }
 
   const lead = published[0]
-  const date = FRONT?.date || (lead ? nepaliDate(lead.pub) : nepaliDate())
-  const kicker = FRONT?.kicker || lead?.b || 'मुख्य समाचार'
+  const date = FRONT?.date || (lead ? nepaliDateShort(lead.pub) : nepaliDateShort())
+  const kicker = FRONT?.kicker || lead?.b || adminText('front.mainStory')
   const head = FRONT?.head || lead?.t || ''
   const deck = FRONT?.deck || (lead?.desc || lead?.body || '').slice(0, 200)
   const teasers = FRONT?.teasers || published.slice(1, 5).map(s => `${s.b}: ${s.t}`)
 
   el.innerHTML = `
-    <div class="mast">वेलन्युज</div>
-    <div class="dateline"><span>${date}</span><span>${kicker}</span></div>
-    <div class="kick">${kicker}</div>
-    <h3>${head}</h3>
-    <p class="deck">${deck}</p>
+    <div class="mast">${esc(brand)}</div>
+    <div class="dateline"><span>${esc(date)}</span><span>${esc(kicker)}</span></div>
+    <div class="kick">${esc(kicker)}</div>
+    <h3>${esc(head)}</h3>
+    <p class="deck">${esc(deck)}</p>
     <div class="photo"></div>
     <div class="teasers">
-      ${teasers.map(t => `<div class="teaser"><span>▸</span>${t}</div>`).join('')}
+      ${teasers.map(t => `<div class="teaser"><span>▸</span>${esc(t)}</div>`).join('')}
     </div>
   `
 }
@@ -510,10 +596,10 @@ function fillFrontPage() {
 function fillBoardFeed() {
   const el = document.getElementById('boardFeed')
   if (!el) return
-  el.innerHTML = BOARD.slice(0,5).map(b=>`
+  el.innerHTML = BOARD.slice(0, 5).map(b => `
     <div class="brief-item">
       <span class="dot"></span>
-      <div><div class="tm" style="font-size:9.5px;color:var(--dim-2)">${b.t}</div>${b.p}</div>
+      <div><div class="tm" style="font-size:9.5px;color:var(--dim-2)">${esc(b.t)}</div>${esc(b.p)}</div>
     </div>
   `).join('')
 }
@@ -521,30 +607,24 @@ function fillBoardFeed() {
 function fillBreaking() {
   const el = document.getElementById('breakingFeed')
   if (!el) return
-  el.innerHTML = BREAKING.map((b,i)=>`<div class="fi"><div class="av" style="--c:#e0384a;font-size:8px">!</div><div class="body"><p style="color:#ffb3b8;font-weight:600;font-size:12px">${b}</p></div></div>`).join('')
+  el.innerHTML = BREAKING.map(b => `<div class="fi"><div class="av" style="--c:${adminColor('accent', '--crimson')};font-size:8px">!</div><div class="body"><p style="color:var(--rose);font-weight:600;font-size:12px">${esc(b)}</p></div></div>`).join('')
 }
 
 function fillLiveFeed() {
   const el = document.getElementById('liveFeed')
   if (!el) return
-  el.innerHTML = FEED.slice(0,12).map(f=>{
+  el.innerHTML = FEED.slice(0, 12).map(f => {
     const a = byId[f.a]
-    const c = deptById[a?.dept]?.color || '#7d8ea1'
-    return `<div class="fi"><div class="av" style="--c:${c}">${a?.name.split(' ').map(w=>w[0]).slice(0,2).join('')||'?'}</div><div class="body"><p>${f.t} <span class="tag" style="--c:${c}">${f.tag}</span></p><div class="meta">${a?.role||''}</div></div></div>`
+    const c = deptById[a?.dept]?.color || adminColor('slate', '--slate')
+    const initials = a?.name ? a.name.split(' ').map(w => w[0]).slice(0, 2).join('') : ''
+    return `<div class="fi"><div class="av" style="--c:${c}">${esc(initials)}</div><div class="body"><p>${esc(f.t)} <span class="tag" style="--c:${c}">${esc(f.tag)}</span></p><div class="meta">${esc(a?.role || '')}</div></div></div>`
   }).join('')
 }
 
 function fillDeskMini() {
   const el = document.getElementById('deskMini')
   if (!el) return
-  el.innerHTML = DESKS.map(d=>`
-    <div class="desk" style="--c:${d.color}">
-      <div class="desk-top"><span class="d"></span><b>${d.name}</b><span class="pct">${d.done}/${d.target}</span></div>
-      <div class="prog"><i style="width:${Math.round(d.done/d.target*100)}%"></i></div>
-      <div class="sub"><span>प्रमुख: ${d.head}</span><span>${Math.round(d.done/d.target*100)}%</span></div>
-      <div class="top-st">${d.top}</div>
-    </div>
-  `).join('')
+  el.innerHTML = DESKS.map(deskCard).join('')
 }
 
 function fillPipelineBoard() {
@@ -553,17 +633,18 @@ function fillPipelineBoard() {
 
   el.innerHTML = STAGES.map((stage, i) => {
     const items = STORIES.filter(s => s.st === i).slice(0, 30)
-    return `<div class="col"><h4>${stage}<span class="n">${items.length}</span></h4>${items.map(s => {
+    return `<div class="col"><h4>${esc(stage)}<span class="n">${items.length}</span></h4>${items.map(s => {
       const a = byId[s.a]
       const d = deptById[a?.dept]
-      const c = d?.color || '#7d8ea1'
+      const c = d?.color || adminColor('slate', '--slate')
+      const initials = a?.name ? a.name.split(' ').map(w => w[0]).slice(0, 2).join('') : ''
       return `<div class="story" data-id="${s.id}" style="--p:${c}">
         <h5>${esc(s.t)}</h5>
         <div class="story-meta">
-          <div class="av" style="--c:${c}">${a?.name.split(' ').map(w => w[0]).slice(0, 2).join('') || '?'}</div>
+          <div class="av" style="--c:${c}">${esc(initials)}</div>
           <span>${esc(a?.name || '')}</span>
-          <span class="tag" style="--c:${c}">${s.b}</span>
-          ${s.src ? `<span class="tag src-tag" title="${esc(s.src)}">RSS</span>` : ''}
+          <span class="tag" style="--c:${c}">${esc(s.b)}</span>
+          ${s.src ? `<span class="tag src-tag" title="${esc(s.src)}">${adminText('agent.rssBadge')}</span>` : ''}
           ${s.w ? `<span class="mono">${fmtNum(s.w)}</span>` : ''}
         </div>
       </div>`
@@ -584,32 +665,21 @@ function refreshPilotBar() {
   const logEl = document.getElementById('pilotLog')
   const p = pilotState()
   if (toggle) {
-    toggle.textContent = p.running ? '⏸ रोक्नुहोस्' : '▶ अटो-पाइलट सुरु'
+    toggle.textContent = p.running ? adminText('pilot.stop') : adminText('pilot.start')
     toggle.classList.toggle('primary', p.running)
   }
-  if (status) {
-    status.textContent = p.running
-      ? (p.busy ? '⚙️ काम गर्दै...' : '🟢 सक्रिय — बाँकी ' + p.remaining + ' स्टोरी')
-      : '⚪ बन्द — बाँकी ' + p.remaining + ' स्टोरी'
-  }
+  if (status) status.textContent = pilotStatusText(p)
   if (logEl) {
     logEl.innerHTML = p.log.length
-      ? p.log.map(e => `<div class="pilot-log-row"><span class="t">${e.time}</span><b>${esc(e.title).slice(0,46)}</b><span class="a">${esc(e.action)}</span></div>`).join('')
-      : '<div class="pilot-log-empty">अटो-पाइलट लग यहाँ देखिन्छ।</div>'
+      ? p.log.map(e => `<div class="pilot-log-row"><span class="t">${esc(e.time)}</span><b>${esc(e.title).slice(0, 46)}</b><span class="a">${esc(e.action)}</span></div>`).join('')
+      : `<div class="pilot-log-empty">${adminText('pilot.emptyLog')}</div>`
   }
 }
 
 function fillDesksGrid() {
   const el = document.getElementById('desksGrid')
   if (!el) return
-  el.innerHTML = DESKS.map(d=>`
-    <div class="desk" style="--c:${d.color}">
-      <div class="desk-top"><span class="d"></span><b>${d.name}</b><span class="pct">${d.done}/${d.target}</span></div>
-      <div class="prog"><i style="width:${Math.round(d.done/d.target*100)}%"></i></div>
-      <div class="sub"><span>प्रमुख: ${d.head}</span><span>${Math.round(d.done/d.target*100)}%</span></div>
-      <div class="top-st">${d.top}</div>
-    </div>
-  `).join('')
+  el.innerHTML = DESKS.map(deskCard).join('')
 }
 
 function renderNewsView() {
@@ -631,11 +701,11 @@ const renderers = {
 
 const afterRender = {
   overview: () => { fillServerStatus(); fillFrontPage(); fillBoardFeed(); fillBreaking(); fillLiveFeed(); fillDeskMini(); startLiveFeed(); },
-  org: () => { document.querySelectorAll('.ceo-card,.person').forEach(el=>el.addEventListener('click',e=>{const id=e.currentTarget.dataset.id; if(id) openDrawer(renderAgentDrawer(byId[id]));})); },
+  org: () => { document.querySelectorAll('.ceo-card,.person').forEach(el => el.addEventListener('click', e => { const id = e.currentTarget.dataset.id; if (id) openDrawer(renderAgentDrawer(byId[id])) })); },
   roster: () => {
-    document.getElementById('rosterSearch').addEventListener('input',e=>{rosterQuery=e.target.value; switchView('roster');})
-    document.querySelectorAll('.toolbar .fbtn[data-f]').forEach(b=>b.addEventListener('click',e=>{rosterFilter=e.currentTarget.dataset.f; switchView('roster');}))
-    document.querySelectorAll('.roster .agent').forEach(el=>el.addEventListener('click',e=>{const id=e.currentTarget.dataset.id; if(id) openDrawer(renderAgentDrawer(byId[id]));}))
+    document.getElementById('rosterSearch').addEventListener('input', e => { rosterQuery = e.target.value; switchView('roster') })
+    document.querySelectorAll('.toolbar .fbtn[data-f]').forEach(b => b.addEventListener('click', e => { rosterFilter = e.currentTarget.dataset.f; switchView('roster') }))
+    document.querySelectorAll('.roster .agent').forEach(el => el.addEventListener('click', e => { const id = e.currentTarget.dataset.id; if (id) openDrawer(renderAgentDrawer(byId[id])) }))
   },
   pipeline: () => {
     fillPipelineBoard()
@@ -644,13 +714,11 @@ const afterRender = {
     const clear = document.getElementById('pilotClear')
     if (toggle) toggle.addEventListener('click', () => {
       togglePilot()
-      // re-render the bar area without full board reset
       refreshPilotBar()
     })
     if (once) once.addEventListener('click', () => { pilotTick(true) })
     if (clear) clear.addEventListener('click', () => { clearPilotLog(); refreshPilotBar() })
 
-    // listen for pilot events to refresh board + bar
     if (!window.__pilotWired) {
       window.__pilotWired = true
       bus.addEventListener('pilot', () => {
@@ -664,7 +732,7 @@ const afterRender = {
       })
     }
   },
-  desks: () => { fillDesksGrid(); },
+  desks: () => { fillDesksGrid() },
   finance: () => {},
   board: () => {},
   news: () => {
@@ -677,37 +745,40 @@ const afterRender = {
 function switchView(v) {
   currentView = v
   const navItems = document.querySelectorAll('.nav-item')
-  navItems.forEach(n=>n.classList.toggle('on', n.dataset.view===v))
-  const titles = {overview:'समाचार कक्ष अवलोकन',org:'संगठन संरचना',roster:'एजेन्ट रोस्टर',pipeline:'सम्पादकीय पाइपलाइन',desks:'डेस्क प्रगति',finance:'वित्त तथा राजस्व',board:'बोर्ड कक्ष',news:'लाइभ समाचार',publish:'प्रकाशित सामग्री'}
-  document.getElementById('viewTitle').textContent = titles[v]
+  navItems.forEach(n => n.classList.toggle('on', n.dataset.view === v))
+  applyConfigText()
+  const title = document.getElementById('viewTitle')
+  if (title) title.textContent = adminText(`viewTitles.${v}`)
   const viewEl = document.getElementById('view')
+  if (!viewEl) return
   viewEl.innerHTML = renderers[v]()
   if (afterRender[v]) afterRender[v]()
 }
 
-/* ---------- live feed animation ---------- */
+/* ---------- live feed animation (cycles real feed data, no mock/random) ---------- */
 function startLiveFeed() {
   if (activityTimer) clearInterval(activityTimer)
   activityTimer = setInterval(() => {
     const feedEl = document.getElementById('liveFeed')
     if (!feedEl) return
     if (!FEED.length) return
-    const f = FEED[rand(0,FEED.length-1)]
+    const f = FEED[feedCursor++ % FEED.length]
     const a = byId[f.a]
-    const c = deptById[a?.dept]?.color || '#7d8ea1'
+    const c = deptById[a?.dept]?.color || adminColor('slate', '--slate')
+    const initials = a?.name ? a.name.split(' ').map(w => w[0]).slice(0, 2).join('') : ''
     const item = document.createElement('div')
     item.className = 'fi'
-    item.innerHTML = `<div class="av" style="--c:${c}">${a?.name.split(' ').map(w=>w[0]).slice(0,2).join('')||'?'}</div><div class="body"><p>${f.t} <span class="tag" style="--c:${c}">${f.tag}</span></p><div class="meta">${a?.role||''}</div></div>`
+    item.innerHTML = `<div class="av" style="--c:${c}">${esc(initials)}</div><div class="body"><p>${esc(f.t)} <span class="tag" style="--c:${c}">${esc(f.tag)}</span></p><div class="meta">${esc(a?.role || '')}</div></div>`
     feedEl.prepend(item)
     if (feedEl.children.length > 20) feedEl.lastChild.remove()
   }, 7000)
 }
 
-/* ---------- clock & Nepali date (real b.s., auto-refresh) ---------- */
+/* ---------- clock & Nepali date ---------- */
 let lastNepaliDate = ''
 function updateClock() {
   const clock = document.getElementById('clock')
-  if (clock) clock.textContent = nptClock()
+  if (clock) clock.textContent = nepaliClock()
   const dateEl = document.getElementById('nepaliDate')
   if (dateEl) {
     const today = nepaliDateFull()
@@ -717,10 +788,21 @@ function updateClock() {
 setInterval(updateClock, 1000)
 updateClock()
 
-/* ---------- init ---------- */
-function initApp() {
-  const navItems = document.querySelectorAll('.nav-item')
-  navItems.forEach(n=>n.addEventListener('click',()=>switchView(n.dataset.view)))
+/* ---------- auth-aware init ---------- */
+function updateAuthLabel() {
+  const btn = document.getElementById('authBtn')
+  if (!btn) return
+  const user = getUser()
+  const prefix = adminText(user ? 'auth.accountPrefix' : 'auth.loginPrefix')
+  const label = user ? (user.email || adminText('auth.account')) : adminText('auth.login')
+  btn.textContent = `${prefix}${label}`
+}
+
+function startAdminShell() {
+  if (adminStarted) return
+  adminStarted = true
+
+  document.querySelectorAll('.nav-item').forEach(n => n.addEventListener('click', () => switchView(n.dataset.view)))
 
   const scrim = document.getElementById('scrim')
   const drawer = document.getElementById('drawer')
@@ -728,13 +810,9 @@ function initApp() {
   scrim.addEventListener('click', closeDrawer)
   drClose.addEventListener('click', closeDrawer)
 
-  initAuthUI()
-
-  // Update nav agent count
   const navAgents = document.getElementById('nav-agents')
-  if (navAgents) navAgents.textContent = AGENTS.length
+  if (navAgents) navAgents.textContent = nepaliDigits(AGENTS.length)
 
-  // Populate rail-foot from agents data
   const ceo = AGENTS.find(a => a.tier === 0) || AGENTS[0]
   if (ceo) {
     const whoEl = document.querySelector('.rail-foot .who')
@@ -754,16 +832,40 @@ function initApp() {
   })
 
   initPilot()
-
   switchView('overview')
 
-  /* ---------- keyboard shortcuts ---------- */
   document.addEventListener('keydown', e => {
     if (e.target.tagName === 'INPUT') return
-    const map = { '1':'overview','2':'org','3':'roster','4':'pipeline','5':'desks','6':'finance','7':'board','8':'news','9':'publish' }
+    const map = { '1': 'overview', '2': 'org', '3': 'roster', '4': 'pipeline', '5': 'desks', '6': 'finance', '7': 'board', '8': 'news', '9': 'publish' }
     if (map[e.key]) switchView(map[e.key])
     if (e.key === 'Escape') closeDrawer()
   })
+}
+
+function initApp() {
+  applyConfigColors()
+  applyConfigText()
+  initAuthUI()
+  updateAuthLabel()
+
+  window.addEventListener('wn:auth', () => {
+    applyConfigText()
+    updateAuthLabel()
+    if (!adminStarted && (!hasSupabase || getUser())) startAdminShell()
+  })
+  document.getElementById('loginBtn')?.addEventListener('click', () => setTimeout(updateAuthLabel, 0))
+  document.getElementById('authBtn')?.addEventListener('click', () => setTimeout(updateAuthLabel, 0))
+
+  if (!hasSupabase || getUser()) {
+    startAdminShell()
+    return
+  }
+
+  // Unauthenticated /admin: keep the login modal visible and render no dashboard data.
+  const viewEl = document.getElementById('view')
+  if (viewEl) viewEl.innerHTML = ''
+  const title = document.getElementById('viewTitle')
+  if (title) title.textContent = ''
 }
 
 // Export for main.js

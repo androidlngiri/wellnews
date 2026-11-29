@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>WellNews — समाचार कक्ष</title>
+<title></title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Mukta:wght@300;400;500;600;700;800&family=Noto+Serif+Devanagari:wght@500;600;700;800&display=swap" rel="stylesheet">
@@ -19,7 +19,7 @@
 }
 *{box-sizing:border-box;margin:0;padding:0}
 html,.public-route body{grid-template-columns:1fr !important;height:auto !important;overflow:visible !important}
-.public-route .rail,.public-route .top{display:none !important}
+.public-route .rail,.public-route .top,.public-route .drawer,.public-route .scrim,.public-route .toasts,.public-route .login-modal{display:none !important}
 .public-route main{width:100% !important;height:auto !important;overflow:visible !important}
 body{height:100%}
 body{
@@ -154,7 +154,7 @@ nav{display:flex;flex-direction:column;gap:2px;margin-top:2px}
 .front .deck{font-size:11px;line-height:1.55;color:#4c473c}
 .photo{height:62px;border-radius:5px;margin:9px 0 8px;position:relative;overflow:hidden;
   background:linear-gradient(115deg,#20364a 0%,#4d5f52 42%,#8a6b3f 72%,#c9a227 100%)}
-.photo::after{content:"फोटो : वेलन्युज";position:absolute;right:4px;bottom:3px;font-size:7.5px;
+.photo::after{content:var(--photo-credit,"");position:absolute;right:4px;bottom:3px;font-size:7.5px;
   color:rgba(255,255,255,.75);letter-spacing:.4px}
 .front .teasers{display:grid;gap:6px;border-top:1px solid #c7bfad;padding-top:8px}
 .front .teaser{display:flex;gap:7px;font-size:10.5px;line-height:1.45;font-family:var(--serif);font-weight:600}
@@ -705,43 +705,42 @@ nav{display:flex;flex-direction:column;gap:2px;margin-top:2px}
 
 <aside class="rail">
   <div class="brand">
-    <div class="mark">W</div>
-    <div><strong>WellNews</strong><span>समाचार एजेन्सी</span></div>
+    <div class="mark" id="brandMark"></div>
+    <div><strong data-config="site.brandLatin"></strong><span data-config="admin.brandTagline"></span></div>
   </div>
   <nav id="nav">
     <div class="nav-item on" data-view="overview">
       <svg viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1.6"/><rect x="14" y="3" width="7" height="7" rx="1.6"/><rect x="3" y="14" width="7" height="7" rx="1.6"/><rect x="14" y="14" width="7" height="7" rx="1.6"/></svg>
-      अवलोकन</div>
+      <span data-config="admin.nav.overview"></span></div>
     <div class="nav-item" data-view="org">
       <svg viewBox="0 0 24 24"><rect x="9" y="2.5" width="6" height="4.6" rx="1.2"/><rect x="2.5" y="16.5" width="6" height="4.6" rx="1.2"/><rect x="15.5" y="16.5" width="6" height="4.6" rx="1.2"/><path d="M12 7.1v4.4M5.5 16.5v-2.6h13v2.6"/></svg>
-      संगठन संरचना</div>
+      <span data-config="admin.nav.org"></span></div>
     <div class="nav-item" data-view="roster">
       <svg viewBox="0 0 24 24"><circle cx="9" cy="8" r="3.2"/><path d="M3.4 20c0-3.2 2.5-5.6 5.6-5.6s5.6 2.4 5.6 5.6"/><path d="M16.2 5.2a3 3 0 0 1 0 5.6M17.8 20c0-2.3-.8-3.9-2-4.9"/></svg>
-      एजेन्टहरू <span class="cnt" id="nav-agents">३१</span></div>
+      <span data-config="admin.nav.roster"></span> <span class="cnt" id="nav-agents"></span></div>
     <div class="nav-item" data-view="pipeline">
       <svg viewBox="0 0 24 24"><rect x="3" y="4" width="5" height="16" rx="1.4"/><rect x="9.5" y="4" width="5" height="11" rx="1.4"/><rect x="16" y="4" width="5" height="7" rx="1.4"/></svg>
-      सम्पादकीय पाइपलाइन</div>
+      <span data-config="admin.nav.pipeline"></span></div>
     <div class="nav-item" data-view="desks">
       <svg viewBox="0 0 24 24"><path d="M4 20.5V9.2L12 4l8 5.2v11.3"/><path d="M9.3 20.5v-6.2h5.4v6.2"/></svg>
-      डेस्कहरू</div>
+      <span data-config="admin.nav.desks"></span></div>
     <div class="nav-item" data-view="finance">
       <svg viewBox="0 0 24 24"><path d="M4 19.5V4.5M4 19.5h16"/><path d="M8 15.5l3.6-4.2 3 2.6L20 7.4"/></svg>
-      वित्त तथा राजस्व</div>
+      <span data-config="admin.nav.finance"></span></div>
     <div class="nav-item" data-view="board">
       <svg viewBox="0 0 24 24"><path d="M6 3h9l4 4v14H6z"/><path d="M9.5 11.5h7M9.5 15.5h7"/></svg>
-      बोर्ड कक्ष</div>
+      <span data-config="admin.nav.board"></span></div>
     <div class="nav-item" data-view="news">
       <svg viewBox="0 0 24 24"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 17H20"/><path d="M10 13.5H20"/><path d="M10 17H20"/><path d="M6.5 17v-5a2.5 2.5 0 0 1 5 0v5"/></svg>
-      लाइभ समाचार</div>
+      <span data-config="admin.nav.news"></span></div>
      <div class="nav-item" data-view="publish">
        <svg viewBox="0 0 24 24"><path d="M4 12v7a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-7"/><polyline points="16 6 12 2 8 6"/><line x1="12" y1="2" x2="12" y2="15"/></svg>
-       प्रकाशित सामग्री</div>
+       <span data-config="admin.nav.publish"></span></div>
   </nav>
   <div class="rail-foot">
-    
     <div class="who">
-      <div class="av" style="--c:#e0384a;width:28px;height:28px;border-radius:8px;font-size:10px">--</div>
-      <div><b>—</b><small>—</small></div>
+      <div class="av" style="--c:var(--crimson);width:28px;height:28px;border-radius:8px;font-size:10px"></div>
+      <div><b></b><small></small></div>
     </div>
   </div>
 </aside>
@@ -749,14 +748,14 @@ nav{display:flex;flex-direction:column;gap:2px;margin-top:2px}
 <main class="main">
   <header class="top">
     <div>
-      <p class="eyebrow">वेलन्युज समाचार एजेन्सी · काठमाडौं</p>
-      <h1 id="viewTitle">समाचार कक्ष अवलोकन</h1>
+      <p class="eyebrow" id="eyebrow"></p>
+      <h1 id="viewTitle" data-config="admin.viewTitles.overview"></h1>
     </div>
     <div class="topright">
-      <div class="chip live"><span class="pulse"></span> लाइभ</div>
-      <div class="chip" id="nepaliDate">—</div>
-      <div class="chip clock" id="clock">—:—:—</div>
-      <button class="btn" id="authBtn" style="padding:6px 12px;font-size:11px">🔐 लगिन</button>
+      <div class="chip live"><span class="pulse"></span><span data-config="admin.live"></span></div>
+      <div class="chip" id="nepaliDate"></div>
+      <div class="chip clock" id="clock"></div>
+      <button class="btn" id="authBtn" style="padding:6px 12px;font-size:11px"></button>
     </div>
   </header>
   <div id="view" class="view"></div>
@@ -769,14 +768,14 @@ nav{display:flex;flex-direction:column;gap:2px;margin-top:2px}
 <!-- Login Modal -->
 <div class="login-modal" id="loginModal" hidden>
   <div class="login-card">
-    <h2>WellNews — Admin लगिन</h2>
-    <p>नियन्त्रण कक्ष पहुँचका लागि लगिन गर्नुहोस्।</p>
-    <input type="email" id="loginEmail" placeholder="इमेल" />
-    <input type="password" id="loginPass" placeholder="पासवर्ड" />
+    <h2 data-config="admin.login.title"></h2>
+    <p data-config="admin.login.text"></p>
+    <input type="email" id="loginEmail" data-config-placeholder="admin.login.email" />
+    <input type="password" id="loginPass" data-config-placeholder="admin.login.password" />
     <div class="login-err" id="loginErr"></div>
-    <button class="btn primary" id="loginBtn">लगिन</button>
-    <button class="btn" id="loginClose">बन्द</button>
-    <div class="login-note">Supabase नसेट भएको अवस्थामा लगिन आवश्यक छैन (dev mode)।</div>
+    <button class="btn primary" id="loginBtn" data-config="admin.login.submit"></button>
+    <button class="btn" id="loginClose" data-config="admin.login.close"></button>
+    <div class="login-note" data-config="admin.login.note"></div>
   </div>
 </div>
 

@@ -1,38 +1,52 @@
 /**
  * WellNews — Public Site (सार्वजनिक साइट)
  * केवल प्रकाशित समाचारहरू मात्र देखिन्छन्।
- * पेशेवर समाचार-साइट लेआउट + ठूला अक्षर + समाचार सुन्ने (TTS) सुविधा।
+ * सबै देखिने कपी/कन्फिग Supabase app_config.site बाट; कोडमा कुनै कपी छैन।
  */
 
-import { STAGES, STORIES, byId, bus } from './data.js'
+import {
+  STORIES, byId, bus, SITE, DIGEST_LABELS as CFG_DIGEST_LABELS, TTS_CONFIG,
+  getAppState, setAppState, subscribeNewsletter
+} from './data.js'
+import { nepaliDigits, nepaliDateFull, nepaliDateShort, nepaliClock } from './nepali-date.js'
 
 const esc = s => String(s ?? '')
   .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
 
-const NEPALI_DIGITS = '०१२३४५६७८९'
-function toNepaliDigits(n) { return String(n).split('').map(d => NEPALI_DIGITS[+d] || d).join('') }
-const NEPALI_WEEKDAYS = ['आइतबार', 'सोमबार', 'मङ्गलबार', 'बुधबार', 'बिहिबार', 'शुक्रबार', 'शनिबार']
-const NEPALI_MONTHS = ['जनवरी', 'फेब्रुअरी', 'मार्च', 'अप्रिल', 'मे', 'जुन', 'जुलाई', 'अगस्ट', 'सेप्टेम्बर', 'अक्टोबर', 'नोभेम्बर', 'डिसेम्बर']
-function nepaliDateStr(date) {
-  const d = date || new Date()
-  return `${NEPALI_WEEKDAYS[d.getDay()]}, ${toNepaliDigits(d.getDate())} ${NEPALI_MONTHS[d.getMonth()]} ${toNepaliDigits(d.getFullYear())}`
+/* ---------- Config helpers: absent key => true empty string ---------- */
+function lookup(obj, path) {
+  return String(path).split('.').reduce((v, k) => (v && typeof v === 'object') ? v[k] : undefined, obj)
 }
-/** समाचार कहिले प्रकाशित भयो — वास्तविक published_at समय */
-function publishedStr(s, withDate = false) {
-  if (!s?.pub) return 'हालै'
-  const d = new Date(s.pub)
-  if (Number.isNaN(d.getTime())) return 'हालै'
-  const now = new Date()
-  const time = `${toNepaliDigits(d.getHours())}:${toNepaliDigits(String(d.getMinutes()).padStart(2, '0'))}`
-  if (d.toDateString() === now.toDateString()) return `आज ${time}`
-  const y = new Date(now); y.setDate(now.getDate() - 1)
-  if (d.toDateString() === y.toDateString()) return `हिजो ${time}`
-  if (withDate) return `${toNepaliDigits(d.getDate())} ${NEPALI_MONTHS[d.getMonth()]} ${toNepaliDigits(d.getFullYear())}, ${time}`
-  return `${toNepaliDigits(d.getDate())} ${NEPALI_MONTHS[d.getMonth()]}, ${time}`
+function t(key, fallback = '') {
+  const v = lookup(SITE, key)
+  return v === undefined || v === null ? fallback : v
+}
+const cfg = key => { const v = t(key); return typeof v === 'string' || typeof v === 'number' ? String(v) : '' }
+const cfgList = key => { const v = t(key); return Array.isArray(v) ? v : [] }
+const brand = () => cfg('brandLatin') || cfg('brand')
+const digestLabel = kind => {
+  const v = CFG_DIGEST_LABELS[kind]
+  return typeof v === 'string' || typeof v === 'number' ? String(v) : ''
+}
+const toNepaliDigits = nepaliDigits
+const nepaliDateStr = nepaliDateFull
+const nepaliYear = () => nepaliDateShort().split(' ').pop() || ''
+
+/** समाचार कहिले प्रकाशित भयो — वास्तविक published_at, नेपाल समय (बि.सं.) */
+function publishedStr(story, withDate = false) {
+  const pub = story?.pub
+  if (!pub) return cfg('fallback.noStory')
+  const date = nepaliDateShort(pub)
+  const time = nepaliClock(pub)
+  if (!date || !time) return cfg('fallback.noStory')
+  const dayMonth = date.split(' ').slice(0, 2).join(' ')
+  if (date === nepaliDateShort()) return [cfg('sections.today'), time].filter(Boolean).join(' ')
+  if (date === nepaliDateShort(Date.now() - 86400000)) return [cfg('sections.yesterday'), time].filter(Boolean).join(' ')
+  return `${withDate ? date : dayMonth}, ${time}`
 }
 
 function publishedStories() { return STORIES.filter(s => s.st === 5) }
-function agentName(s) { const a = byId[s.a]; return a ? a.name : 'वेलन्युज संवाददाता' }
+function agentName(s) { return byId[s.a]?.name || cfg('fallback.byline') }
 function readTime(s) {
   const words = s.w || ((s.body || '').split(/\s+/).filter(Boolean).length)
   return Math.max(1, Math.round(words / 180))
@@ -40,7 +54,9 @@ function readTime(s) {
 function excerpt(s, n = 220) {
   const body = (s.body || '').replace(/\s+/g, ' ').trim()
   if (body) return body.length > n ? body.slice(0, n).trim() + '…' : body
-  return `${s.t} — ${s.b} डेस्कबाट प्रकाशित समाचार।`
+  const beat = s.b ? ` — ${s.b}` : ''
+  const note = cfg('fallback.excerpt') ? ` ${cfg('fallback.excerpt')}` : ''
+  return `${s.t}${beat}${note}`
 }
 /** सुन्नका लागि छोटो सारांश (पहिलो २–३ वाक्य) */
 function summaryFor(s, max = 480) {
@@ -58,7 +74,6 @@ function summaryFor(s, max = 480) {
 // ---------- अडियो बुलेटिन (फटाफट / बिहान / साँझ) ----------
 let DIGESTS = []
 const digestById = Object.create(null)
-const DIGEST_LABELS = { fatafat: 'फटाफट', morning: 'बिहानको सारांश', evening: 'साँझको सारांश' }
 const digestSlotHtml = () => '<div id="digestSlot" class="pubsite-digest-slot" aria-live="polite"></div>'
 
 function digestIsFresh(d) {
@@ -69,15 +84,16 @@ function digestIsFresh(d) {
 function fatafatBlock(d) {
   const headlines = (d.headlines || []).slice(0, 5)
   const dur = fmtTime(d.duration_seconds)
+  const freshMark = digestIsFresh(d) ? (digestLabel('new') || cfg('sections.newBadge')) : ''
   return `
     <section class="pubsite-fatafat ${digestIsFresh(d) ? 'fresh' : ''}">
       <div class="pubsite-fatafat-head">
-        <span class="pubsite-fatafat-mark">${digestIsFresh(d) ? '● नयाँ' : '◆'}</span>
+        <span class="pubsite-fatafat-mark">${esc(freshMark || '◆')}</span>
         <div class="pubsite-fatafat-title">
-          <b>न्युज फटाफट</b>
-          <span>${esc(publishedStr({ pub: d.created_at }))} · ${toNepaliDigits(d.headline_count || headlines.length)} समाचार</span>
+          <b>${esc(digestLabel('fatafat'))}</b>
+          <span>${esc(publishedStr({ pub: d.created_at }))} · ${toNepaliDigits(d.headline_count || headlines.length)} ${esc(cfg('sections.news'))}</span>
         </div>
-        <button class="pubsite-fatafat-play" data-digest="${esc(d.id)}">▶ ${dur} सुन्नुहोस्</button>
+        <button class="pubsite-fatafat-play" data-digest="${esc(d.id)}">▶ ${dur} ${esc(cfg('sections.listen'))}</button>
       </div>
       ${headlines.length ? `
       <ol class="pubsite-fatafat-list">
@@ -88,19 +104,19 @@ function fatafatBlock(d) {
 }
 
 function dailyDigestCard(d) {
-  const label = DIGEST_LABELS[d.kind] || 'सारांश'
-  const icon = d.kind === 'morning' ? '🌅' : '🌇'
+  const label = digestLabel(d.kind)
+  const icon = cfg(`digestIcons.${d.kind}`)
   const dur = fmtTime(d.duration_seconds)
   return `
     <article class="pubsite-digest-card">
-      <div class="pubsite-digest-icon">${icon}</div>
+      <div class="pubsite-digest-icon">${esc(icon)}</div>
       <div class="pubsite-digest-body">
         <span class="pubsite-kicker">${esc(label)}</span>
         <h3>${esc(d.title || label)} · ${esc(publishedStr({ pub: d.created_at }))}</h3>
-        <p>${toNepaliDigits(d.headline_count || (d.headlines || []).length)} समाचार · ${dur}</p>
+        <p>${toNepaliDigits(d.headline_count || (d.headlines || []).length)} ${esc(cfg('sections.news'))} · ${dur}</p>
         <div class="pubsite-digest-actions">
-          <button class="pubsite-digest-play" data-digest="${esc(d.id)}">▶ सुन्नुहोस्</button>
-          <a class="pubsite-digest-dl" href="${esc(d.audio_url)}" download>↓ MP3</a>
+          <button class="pubsite-digest-play" data-digest="${esc(d.id)}">▶ ${esc(cfg('sections.listen'))}</button>
+          <a class="pubsite-digest-dl" href="${esc(d.audio_url)}" download>↓ ${esc(cfg('sections.download'))}</a>
         </div>
       </div>
     </article>
@@ -117,7 +133,7 @@ function fillDigests() {
     ${fatafat ? fatafatBlock(fatafat) : ''}
     ${daily.length ? `
       <section class="pubsite-daily-digests">
-        <div class="pubsite-daily-head"><h2>दैनिक सारांश</h2><span>५ मिनेटमा आजका मुख्य समाचार</span></div>
+        <div class="pubsite-daily-head"><h2>${esc(cfg('sections.dailyDigest'))}</h2><span>${esc(cfg('sections.dailyDigestSub'))}</span></div>
         <div class="pubsite-digest-grid">${daily.map(dailyDigestCard).join('')}</div>
       </section>` : ''}
   `
@@ -152,7 +168,7 @@ function pickBrowserVoice() {
   browserVoice =
     voices.find(v => /^ne([-_]|$)/i.test(v.lang)) ||
     voices.find(v => /nepali/i.test(v.name)) ||
-    voices.find(v => /^hi([-_]|$)/i.test(v.lang)) || // देवनागरी उच्चारणको नजिकको विकल्प
+    voices.find(v => /^hi([-_]|$)/i.test(v.lang)) ||
     null
   return browserVoice
 }
@@ -161,18 +177,63 @@ if ('speechSynthesis' in window) {
   window.speechSynthesis.onvoiceschanged = pickBrowserVoice
 }
 
-function getPreferredVoice() {
-  try { return localStorage.getItem('wn:ttsVoice') === 'male' ? 'male' : 'female' } catch { return 'female' }
+/* Preferences live in app_state (no localStorage). Values read at call time
+   because TTS_CONFIG / SITE are filled after module evaluation by loadData(). */
+const voiceIds = () => {
+  const v = TTS_CONFIG.voices
+  if (Array.isArray(v)) return v.map(x => typeof x === 'string' ? x : x?.id).filter(Boolean)
+  if (v?.edge) return Object.keys(v.edge)
+  return ['female', 'male'] // API identifiers, not visible copy
 }
+const voiceLabel = id => cfg(`tts.gender${id.charAt(0).toUpperCase()}${id.slice(1)}`)
+const getMoods = () => {
+  const m = TTS_CONFIG.moods
+  if (Array.isArray(m)) {
+    return m.map(x => typeof x === 'string' ? x : (x?.id || x?.key || x?.name)).filter(Boolean)
+  }
+  return Object.keys(m || {})
+}
+const getMoodLabel = id => {
+  const m = TTS_CONFIG.moods
+  const val = Array.isArray(m)
+    ? m.find(x => (typeof x === 'string' ? x : (x?.id || x?.key || x?.name)) === id)
+    : m?.[id]
+  return typeof val === 'string' ? val : (val?.label || '')
+}
+const getSpeeds = () => Array.isArray(TTS_CONFIG.speeds)
+  ? TTS_CONFIG.speeds.filter(v => Number(v) > 0)
+  : []
+const defaultVoice = () => typeof TTS_CONFIG.defaultVoice === 'string' ? TTS_CONFIG.defaultVoice : (voiceIds()[0] || '')
+const defaultMood = () => typeof TTS_CONFIG.defaultMood === 'string' ? TTS_CONFIG.defaultMood : (getMoods()[0] || '')
+
+let ttsVoice = ''
+let ttsMood = ''
+let prefsPromise = null
+function ensureTtsPrefs() {
+  if (!prefsPromise) {
+    prefsPromise = Promise.all([
+      getAppState('tts.voice', ''),
+      getAppState('tts.mood', '')
+    ]).then(([v, m]) => {
+      if (typeof v === 'string') ttsVoice = v
+      if (typeof m === 'string') ttsMood = m
+    }).catch(() => {})
+  }
+  return prefsPromise
+}
+ensureTtsPrefs()
+
+function getPreferredVoice() { return voiceIds().includes(ttsVoice) ? ttsVoice : defaultVoice() }
 function setPreferredVoice(v) {
-  try { localStorage.setItem('wn:ttsVoice', v === 'male' ? 'male' : 'female') } catch { /* ignore */ }
+  if (!voiceIds().includes(v)) return
+  ttsVoice = v
+  void setAppState('tts.voice', v)
 }
-const TTS_MOODS = ['anchor', 'excited', 'serious']
-function getPreferredMood() {
-  try { const m = localStorage.getItem('wn:ttsMood'); return TTS_MOODS.includes(m) ? m : 'anchor' } catch { return 'anchor' }
-}
+function getPreferredMood() { return getMoods().includes(ttsMood) ? ttsMood : defaultMood() }
 function setPreferredMood(m) {
-  try { localStorage.setItem('wn:ttsMood', TTS_MOODS.includes(m) ? m : 'anchor') } catch { /* ignore */ }
+  if (!getMoods().includes(m)) return
+  ttsMood = m
+  void setAppState('tts.mood', m)
 }
 
 // ब्राउजरभित्र पनि क्यास — एकै समाचार पटकपटक डाउनलोड हुँदैन (free quota बचत)
@@ -189,26 +250,26 @@ function ensureTtsBar() {
   ttsBar = document.createElement('div')
   ttsBar.className = 'pubsite-ttsbar'
   ttsBar.innerHTML = `
-    <div class="pubsite-ttsbar-art">🎧</div>
+    <div class="pubsite-ttsbar-art">${esc(cfg('icons.audio'))}</div>
     <div class="pubsite-ttsbar-info">
       <div class="pubsite-ttsbar-line">
-        <b class="pubsite-ttsbar-title">समाचार सुनिँदैछ…</b>
+        <b class="pubsite-ttsbar-title">${esc(cfg('tts.barTitle'))}</b>
         <span class="pubsite-ttsbar-badge" hidden></span>
       </div>
       <div class="pubsite-ttsbar-progress"><i class="pubsite-ttsbar-fill"></i></div>
       <div class="pubsite-ttsbar-meta">
-        <span class="pubsite-ttsbar-time">०:०० / ०:००</span>
-        <span class="pubsite-ttsbar-sub">वेलन्युज आवाज</span>
+        <span class="pubsite-ttsbar-time">${toNepaliDigits('0:00 / 0:00')}</span>
+        <span class="pubsite-ttsbar-sub">${esc(cfg('tts.voice'))}</span>
       </div>
     </div>
     <div class="pubsite-ttsbar-controls">
-      <button class="pubsite-ttsbar-btn sm" data-tts="back" title="१० सेकेन्ड पछाडि">↺</button>
-      <button class="pubsite-ttsbar-btn" data-tts="toggle" title="बजाउनुहोस् / रोक्नुहोस्">▶</button>
-      <button class="pubsite-ttsbar-btn sm" data-tts="forward" title="१० सेकेन्ड अगाडि">↻</button>
-      <button class="pubsite-ttsbar-btn txt" data-tts="speed" title="गति">१×</button>
-      <button class="pubsite-ttsbar-btn txt" data-tts="transcript" title="लिखित पाठ">पाठ</button>
-      <a class="pubsite-ttsbar-btn" data-tts="download" href="#" download title="डाउनलोड" hidden>↓</a>
-      <button class="pubsite-ttsbar-btn sm" data-tts="stop" title="बन्द गर्नुहोस्">✕</button>
+      <button class="pubsite-ttsbar-btn sm" data-tts="back" title="${esc(cfg('tts.back'))}">↺</button>
+      <button class="pubsite-ttsbar-btn" data-tts="toggle" title="${esc(cfg('tts.toggle'))}">▶</button>
+      <button class="pubsite-ttsbar-btn sm" data-tts="forward" title="${esc(cfg('tts.forward'))}">↻</button>
+      <button class="pubsite-ttsbar-btn txt" data-tts="speed" title="${esc(cfg('tts.speed'))}">${toNepaliDigits(String(getSpeeds()[0] || ''))}×</button>
+      <button class="pubsite-ttsbar-btn txt" data-tts="transcript" title="${esc(cfg('tts.transcriptTitle'))}">${esc(cfg('tts.transcript'))}</button>
+      <a class="pubsite-ttsbar-btn" data-tts="download" href="#" download title="${esc(cfg('tts.download'))}" hidden>↓</a>
+      <button class="pubsite-ttsbar-btn sm" data-tts="stop" title="${esc(cfg('tts.close'))}">✕</button>
     </div>
   `
   document.body.appendChild(ttsBar)
@@ -275,11 +336,12 @@ function skip(seconds) {
   }
 }
 
-const SPEEDS = [1, 1.25, 1.5]
 let speedIndex = 0
 function cycleSpeed() {
-  speedIndex = (speedIndex + 1) % SPEEDS.length
-  const rate = SPEEDS[speedIndex]
+  const speeds = getSpeeds()
+  if (!speeds.length) return
+  speedIndex = (speedIndex + 1) % speeds.length
+  const rate = speeds[speedIndex]
   if (audioEl) audioEl.playbackRate = rate
   const btn = ttsBar?.querySelector('[data-tts="speed"]')
   if (btn) btn.textContent = `${toNepaliDigits(String(rate))}×`
@@ -294,7 +356,7 @@ function stopTts() {
   if (ttsBar) {
     ttsBar.classList.remove('on', 'waiting')
     ttsBar.querySelector('.pubsite-ttsbar-fill').style.width = '0%'
-    ttsBar.querySelector('.pubsite-ttsbar-time').textContent = '०:०० / ०:००'
+    ttsBar.querySelector('.pubsite-ttsbar-time').textContent = toNepaliDigits('0:00 / 0:00')
     const badge = ttsBar.querySelector('.pubsite-ttsbar-badge')
     badge.hidden = true
     badge.textContent = ''
@@ -308,19 +370,20 @@ function stopTts() {
 
 function browserSpeak(text, title) {
   if (!('speechSynthesis' in window)) {
-    alert('यो ब्राउजरमा आवाज सुविधा उपलब्ध छैन। कृपया Chrome वा Edge प्रयोग गर्नुहोस्।')
+    const msg = cfg('tts.browserError')
+    if (msg) alert(msg)
     return false
   }
   window.speechSynthesis.cancel()
   ttsMode = 'browser'
   setBar({
-    on: true, title: title || 'समाचार', sub: 'ब्राउजर आवाज (fallback)',
-    badge: 'ब्राउजर आवाज', progress: null, time: '— / —', toggle: '⏸'
+    on: true, title: title || cfg('tts.news'), sub: cfg('tts.fallback'),
+    badge: cfg('tts.fallback'), progress: null, time: '— / —', toggle: '⏸'
   })
   const u = new SpeechSynthesisUtterance(text)
   const v = browserVoice || pickBrowserVoice()
   if (v) u.voice = v
-  u.lang = v ? v.lang : 'ne-NP'
+  u.lang = v ? v.lang : (TTS_CONFIG.lang || '')
   u.rate = 0.95
   u.pitch = 1
   u.onend = () => { if (ttsMode === 'browser') { ttsMode = null; if (ttsBar) ttsBar.classList.remove('on') } }
@@ -342,7 +405,7 @@ function ensureTranscriptPanel() {
   transcriptPanel.innerHTML = `
     <div class="pubsite-transcript-head">
       <b class="pubsite-transcript-title"></b>
-      <button class="pubsite-transcript-close" title="बन्द">✕</button>
+      <button class="pubsite-transcript-close" title="${esc(cfg('tts.close'))}">✕</button>
     </div>
     <div class="pubsite-transcript-body"></div>
   `
@@ -353,7 +416,7 @@ function ensureTranscriptPanel() {
 
 function setTranscript(text, title) {
   transcriptText = String(text || '')
-  transcriptTitle = String(title || 'समाचार')
+  transcriptTitle = String(title || cfg('tts.news'))
   transcriptSpans = []
   if (transcriptPanel) transcriptPanel.classList.remove('on')
 }
@@ -387,23 +450,23 @@ function highlightTranscript(progress = 0) {
   transcriptSpans.forEach((el, i) => el.classList.toggle('on', i === idx))
 }
 
-const MOOD_LABELS = { anchor: 'समाचार वाचक', excited: 'उत्साहित', serious: 'गम्भीर' }
-
 async function speak(text, title, moodOverride) {
   stopTts()
   const voice = getPreferredVoice()
-  const mood = TTS_MOODS.includes(moodOverride) ? moodOverride : getPreferredMood()
-  const label = MOOD_LABELS[mood]
+  const mood = getMoods().includes(moodOverride) ? moodOverride : getPreferredMood()
+  const label = getMoodLabel(mood)
+  const voiceLabelText = voiceLabel(voice)
+  const sub = [label, voiceLabelText, cfg('tts.voice'), cfg('tts.preparing')].filter(Boolean).join(' · ')
   setBar({
     on: true,
-    title: title || 'समाचार',
-    sub: `${label} · ${voice === 'male' ? 'पुरुष' : 'महिला'} आवाज तयार हुँदैछ…`,
-    badge: 'समाचार',
+    title: title || cfg('tts.news'),
+    sub,
+    badge: cfg('tts.news'),
     progress: null,
-    time: '०:०० / ०:००',
+    time: toNepaliDigits('0:00 / 0:00'),
     toggle: '⏳'
   })
-  setTranscript(`${title || 'समाचार'}। ${text}`, title)
+  setTranscript(`${title || cfg('tts.news')}। ${text}`, title)
   try {
     const ck = audioCacheKey(text, voice, mood)
     let blob = audioCache.get(ck)
@@ -421,7 +484,7 @@ async function speak(text, title, moodOverride) {
     }
     audioUrl = URL.createObjectURL(blob)
     audioEl = new Audio(audioUrl)
-    audioEl.playbackRate = SPEEDS[speedIndex]
+    audioEl.playbackRate = getSpeeds()[speedIndex] || 1
     ttsMode = 'audio'
     audioEl.onended = () => {
       if (ttsMode === 'audio') { ttsMode = null; if (ttsBar) ttsBar.classList.remove('on') }
@@ -435,9 +498,9 @@ async function speak(text, title, moodOverride) {
       highlightTranscript(dur ? audioEl.currentTime / dur : 0)
     }
     audioEl.onerror = () => browserSpeak(text, title)
-    setBar({ sub: `${label} · ${voice === 'male' ? 'पुरुष' : 'महिला'} आवाज · वेलन्युज`, toggle: '⏸' })
+    setBar({ sub: [label, voiceLabelText, cfg('tts.voice')].filter(Boolean).join(' · '), toggle: '⏸' })
     await audioEl.play()
-  } catch (e) {
+  } catch {
     // server TTS उपलब्ध भएन → ब्राउजर आवाजमा fallback
     browserSpeak(text, title)
   }
@@ -451,21 +514,21 @@ async function playDigest(digest) {
   ttsMode = 'digest'
   setBar({
     on: true,
-    title: digest.title || 'वेलन्युज बुलेटिन',
-    sub: `${toNepaliDigits(digest.headline_count || (digest.headlines || []).length || 0)} समाचार · वेलन्युज`,
-    badge: digest.kind === 'fatafat' ? 'फटाफट' : 'सारांश',
+    title: digest.title || cfg('tts.news'),
+    sub: [toNepaliDigits(digest.headline_count || (digest.headlines || []).length || 0), cfg('sections.news'), cfg('tts.voice')].filter(Boolean).join(' · '),
+    badge: digestLabel(digest.kind),
     progress: null,
-    time: `०:०० / ${fmtTime(dur)}`,
+    time: `${fmtTime(0)} / ${fmtTime(dur)}`,
     download: digest.audio_url,
     toggle: '⏳'
   })
   setTranscript(script, digest.title)
   audioEl = new Audio(digest.audio_url)
   audioEl.preload = 'metadata'
-  audioEl.playbackRate = SPEEDS[speedIndex]
+  audioEl.playbackRate = getSpeeds()[speedIndex] || 1
   audioEl.onloadedmetadata = () => {
     const d = Number.isFinite(audioEl.duration) ? audioEl.duration : dur
-    setBar({ time: `०:०० / ${fmtTime(d)}` })
+    setBar({ time: `${fmtTime(0)} / ${fmtTime(d)}` })
   }
   audioEl.ontimeupdate = () => {
     const d = Number.isFinite(audioEl.duration) ? audioEl.duration : dur
@@ -485,15 +548,26 @@ async function playDigest(digest) {
   }
 }
 
+// ---------- Reusable partials ----------
+function shareLinks(story) {
+  const text = encodeURIComponent(story.t)
+  const tw = cfg('shareUrl')
+  const wa = cfg('social.whatsapp')
+  return `
+    ${tw ? `<a class="pubsite-action-btn" href="${esc(tw + text)}" target="_blank" rel="noopener">${esc(cfg('social.twitterLabel'))} ${esc(cfg('sections.share'))}</a>` : ''}
+    ${wa ? `<a class="pubsite-action-btn" href="${esc(wa + text)}" target="_blank" rel="noopener">${esc(cfg('social.whatsappLabel'))}</a>` : ''}
+  `
+}
+
 // ---------- Full article reader (modal) ----------
 function openReader(story) {
   stopTts()
+  const summary = summaryFor(story)
   const overlay = document.createElement('div')
   overlay.className = 'pubsite-reader-overlay'
-  const summary = summaryFor(story)
   overlay.innerHTML = `
     <div class="pubsite-reader" role="dialog" aria-modal="true" aria-label="${esc(story.t)}">
-      <button class="pubsite-reader-close" aria-label="बन्द गर्नुहोस्">×</button>
+      <button class="pubsite-reader-close" aria-label="${esc(cfg('sections.close'))}">${esc(cfg('sections.closeIcon') || '✕')}</button>
       <div class="pubsite-reader-top">
         <span class="pubsite-kicker">${esc(story.b)}</span>
         <h1 class="pubsite-reader-title">${esc(story.t)}</h1>
@@ -502,33 +576,31 @@ function openReader(story) {
           <span class="pubsite-dot">•</span>
           <span title="${esc(story.pub || '')}">${publishedStr(story, true)}</span>
           <span class="pubsite-dot">•</span>
-          <span>${toNepaliDigits(readTime(story))} मिनेट पढाई</span>
+          <span>${toNepaliDigits(readTime(story))} ${esc(cfg('sections.readTime'))}</span>
         </div>
       </div>
 
       <div class="pubsite-listen-card">
         <div class="pubsite-listen-text">
-          <b>🔊 यो समाचार सुन्नुहोस्</b>
-          <span>प्राकृतिक नेपाली आवाजमा सारांश वा पूरा समाचार सुन्नुहोस्।</span>
+          <b>${esc(cfg('icons.listen'))} ${esc(cfg('sections.listenThis'))}</b>
+          <span>${esc(cfg('sections.listenDesc'))}</span>
         </div>
-        <div class="pubsite-voice-toggle" role="group" aria-label="आवाज छान्नुहोस्">
-          <button data-voice="female" class="${getPreferredVoice() === 'female' ? 'on' : ''}">महिला</button>
-          <button data-voice="male" class="${getPreferredVoice() === 'male' ? 'on' : ''}">पुरुष</button>
+        <div class="pubsite-voice-toggle" role="group" aria-label="${esc(cfg('sections.voiceSelect'))}">
+          ${voiceIds().map(v => `<button data-voice="${esc(v)}" class="${getPreferredVoice() === v ? 'on' : ''}">${esc(voiceLabel(v))}</button>`).join('')}
         </div>
-        <div class="pubsite-mood-toggle" role="group" aria-label="शैली छान्नुहोस्">
-          ${TTS_MOODS.map(m => `<button data-mood="${m}" class="${getPreferredMood() === m ? 'on' : ''}">${MOOD_LABELS[m]}</button>`).join('')}
+        <div class="pubsite-mood-toggle" role="group" aria-label="${esc(cfg('sections.moodSelect'))}">
+          ${getMoods().map(m => `<button data-mood="${esc(m)}" class="${getPreferredMood() === m ? 'on' : ''}">${esc(getMoodLabel(m))}</button>`).join('')}
         </div>
-        <button class="pubsite-listen-btn" data-listen="summary">▶ सारांश सुन्नुहोस्</button>
-        <button class="pubsite-listen-btn ghost" data-listen="full">पूरा सुन्नुहोस्</button>
+        <button class="pubsite-listen-btn" data-listen="summary">▶ ${esc(cfg('sections.listenSummary'))}</button>
+        <button class="pubsite-listen-btn ghost" data-listen="full">${esc(cfg('sections.listenFull'))}</button>
       </div>
 
       <div class="pubsite-reader-body">${esc(story.body || excerpt(story, 10000)).replace(/\n/g, '</p><p>').replace(/^/, '<p>').replace(/$/, '</p>')}</div>
 
       <div class="pubsite-reader-actions">
-        <button class="pubsite-action-btn" data-copy="${esc(story.body || story.t)}">📋 टेक्स्ट कपी</button>
-        <a class="pubsite-action-btn" href="https://twitter.com/intent/tweet?text=${encodeURIComponent(story.t)}" target="_blank" rel="noopener">𝕏 सेयर</a>
-        <a class="pubsite-action-btn" href="https://wa.me/?text=${encodeURIComponent(story.t)}" target="_blank" rel="noopener">WhatsApp</a>
-        ${story.url ? `<a class="pubsite-action-btn" href="${esc(story.url)}" target="_blank" rel="noopener">स्रोत →</a>` : ''}
+        <button class="pubsite-action-btn" data-copy="${esc(story.body || story.t)}">${esc(cfg('icons.copy'))} ${esc(cfg('sections.copyText'))}</button>
+        ${shareLinks(story)}
+        ${story.url ? `<a class="pubsite-action-btn" href="${esc(story.url)}" target="_blank" rel="noopener">${esc(cfg('sections.source'))} →</a>` : ''}
       </div>
     </div>
   `
@@ -565,13 +637,12 @@ function openReader(story) {
   overlay.querySelector('[data-copy]')?.addEventListener('click', async (e) => {
     try {
       await navigator.clipboard.writeText(e.currentTarget.dataset.copy)
-      e.currentTarget.textContent = '✓ कपी भयो'
-      setTimeout(() => e.currentTarget.textContent = '📋 टेक्स्ट कपी', 1600)
+      e.currentTarget.textContent = `✓ ${cfg('sections.copyDone')}`
+      setTimeout(() => { e.currentTarget.textContent = `${cfg('icons.copy')} ${cfg('sections.copyText')}` }, 1600)
     } catch { /* ignore */ }
   })
 }
 
-// ---------- Reusable partials ----------
 function leadBlock(s) {
   return `
     <article class="pubsite-lead" data-id="${esc(s.id)}" data-beat="${esc(s.b)}">
@@ -583,11 +654,11 @@ function leadBlock(s) {
         <span class="pubsite-dot">•</span>
         <span>${publishedStr(s)}</span>
         <span class="pubsite-dot">•</span>
-        <span>${toNepaliDigits(readTime(s))} मिनेट पढाई</span>
+        <span>${toNepaliDigits(readTime(s))} ${esc(cfg('sections.readTime'))}</span>
       </div>
       <div class="pubsite-lead-actions">
-        <button class="pubsite-readmore" data-id="${esc(s.id)}">पूरा पढ्नुहोस् →</button>
-        <button class="pubsite-listen-mini" data-speak="${esc(s.id)}" title="सारांश सुन्नुहोस्">🔊 सुन्नुहोस्</button>
+        <button class="pubsite-readmore" data-id="${esc(s.id)}">${esc(cfg('sections.readFull'))} →</button>
+        <button class="pubsite-listen-mini" data-speak="${esc(s.id)}" title="${esc(cfg('sections.listenSummary'))}">${esc(cfg('icons.listen'))} ${esc(cfg('sections.listen'))}</button>
       </div>
     </article>
   `
@@ -604,11 +675,11 @@ function cardBlock(s) {
         <span class="pubsite-dot">•</span>
         <span>${publishedStr(s)}</span>
         <span class="pubsite-dot">•</span>
-        <span>${toNepaliDigits(readTime(s))} मिनेट</span>
+        <span>${toNepaliDigits(readTime(s))} ${esc(cfg('sections.minutes'))}</span>
       </div>
       <div class="pubsite-card-actions">
-        <button class="pubsite-readmore sm" data-id="${esc(s.id)}">पढ्नुहोस् →</button>
-        <button class="pubsite-listen-mini" data-speak="${esc(s.id)}" title="सारांश सुन्नुहोस्">🔊</button>
+        <button class="pubsite-readmore sm" data-id="${esc(s.id)}">${esc(cfg('sections.readMore'))} →</button>
+        <button class="pubsite-listen-mini" data-speak="${esc(s.id)}" title="${esc(cfg('sections.listenSummary'))}">${esc(cfg('icons.listen'))}</button>
       </div>
     </article>
   `
@@ -620,7 +691,7 @@ function sideItem(s, i) {
       <span class="pubsite-side-num">${toNepaliDigits(i + 1)}</span>
       <div>
         <h3 class="pubsite-side-title">${esc(s.t)}</h3>
-        <span class="pubsite-side-meta">${esc(s.b)} · ${toNepaliDigits(readTime(s))} मिनेट</span>
+        <span class="pubsite-side-meta">${esc(s.b)} · ${toNepaliDigits(readTime(s))} ${esc(cfg('sections.minutes'))}</span>
       </div>
     </li>
   `
@@ -633,25 +704,23 @@ function header(beats, activeBeat) {
         <div class="pubsite-utility-inner">
           <span class="pubsite-utility-date">${nepaliDateStr()}</span>
           <div class="pubsite-utility-links">
-            <a href="/admin">सम्पादकीय</a>
-            <a href="#" data-beat="all">RSS</a>
-            <a href="#footer">सम्पर्क</a>
+            ${cfgList('headerLinks').map(l => `<a href="${esc(l.href || '#')}"${l.beat !== undefined ? ` data-beat="${esc(l.beat)}"` : ''}>${esc(l.label)}</a>`).join('')}
           </div>
         </div>
       </div>
 
       <div class="pubsite-masthead">
-        <a href="/" class="pubsite-logo">WellNews</a>
-        <div class="pubsite-tagline">सत्य, स्वतन्त्र र निष्पक्ष समाचार</div>
+        <a href="/" class="pubsite-logo">${esc(brand())}</a>
+        <div class="pubsite-tagline">${esc(cfg('tagline'))}</div>
       </div>
 
       <nav class="pubsite-navbar">
         <div class="pubsite-navbar-inner">
-          <a href="#" class="pubsite-navlink ${activeBeat === 'all' ? 'on' : ''}" data-beat="all">मुख्य पृष्ठ</a>
+          <a href="#" class="pubsite-navlink ${activeBeat === 'all' ? 'on' : ''}" data-beat="all">${esc(cfg('sections.home'))}</a>
           ${beats.map(b => `<a href="#" class="pubsite-navlink ${activeBeat === b ? 'on' : ''}" data-beat="${esc(b)}">${esc(b)}</a>`).join('')}
           <div class="pubsite-searchbox">
-            <span class="pubsite-searchicon">🔍</span>
-            <input type="search" id="pubSearch" placeholder="समाचार खोज्नुहोस्…" aria-label="समाचार खोज्नुहोस्" />
+            <span class="pubsite-searchicon">${esc(cfg('icons.search'))}</span>
+            <input type="search" id="pubSearch" placeholder="${esc(cfg('sections.searchPlaceholder'))}" aria-label="${esc(cfg('sections.search'))}" />
           </div>
         </div>
       </nav>
@@ -664,30 +733,31 @@ function footer() {
     <footer class="pubsite-footer" id="footer">
       <div class="pubsite-footer-inner">
         <div class="pubsite-footer-brand">
-          <span class="pubsite-logo sm">WellNews</span>
-          <p>नेपाली समाचार एजेन्सी · काठमाडौं</p>
-          <p class="pubsite-footer-note">तथ्यमा आधारित, स्वतन्त्र र निष्पक्ष समाचार।</p>
+          <span class="pubsite-logo sm">${esc(brand())}</span>
+          <p>${esc(cfg('note'))}</p>
+          <p class="pubsite-footer-note">${esc(cfg('email'))} · ${esc(cfg('address'))}</p>
         </div>
-        <div class="pubsite-footer-col">
-          <h4>विधा</h4>
-          <p>राजनीति · अर्थतन्त्र · समाज</p>
-          <p>खेलकुद · प्रविधि · विश्व</p>
-        </div>
-        <div class="pubsite-footer-col">
-          <h4>सम्पर्क</h4>
-          <p>info@wellnews.com.np</p>
-          <p>काठमाडौं, नेपाल</p>
-        </div>
-        <div class="pubsite-footer-col">
-          <h4>सामाजिक</h4>
-          <p><a href="https://twitter.com" target="_blank" rel="noopener">𝕏 Twitter</a></p>
-          <p><a href="https://facebook.com" target="_blank" rel="noopener">f Facebook</a></p>
-        </div>
+        ${cfgList('footerColumns').map(col => `
+          <div class="pubsite-footer-col">
+            <h4>${esc(col.title)}</h4>
+            ${(Array.isArray(col.lines) ? col.lines : []).map(line => `<p>${esc(line)}</p>`).join('')}
+            ${(Array.isArray(col.links) ? col.links : []).map(link => `<p><a href="${esc(link.url)}" target="_blank" rel="noopener">${esc(link.label)}</a></p>`).join('')}
+          </div>`).join('')}
       </div>
       <div class="pubsite-copyright">
-        © ${toNepaliDigits(new Date().getFullYear())} WellNews · सबै अधिकार सुरक्षित
+        © ${nepaliYear()} ${esc(brand())} · ${esc(cfg('copyright'))}
       </div>
     </footer>
+  `
+}
+
+function subscribeBlock() {
+  return `
+    <div class="pubsite-subscribe">
+      <input type="email" placeholder="${esc(cfg('cta.placeholder'))}" id="pubEmail" aria-label="${esc(cfg('cta.emailLabel'))}" />
+      <button class="pubsite-sub-btn" id="pubSubBtn">${esc(cfg('cta.button'))}</button>
+    </div>
+    <div class="pubsite-sub-msg" id="pubSubMsg"></div>
   `
 }
 
@@ -712,7 +782,7 @@ export function renderPublicSite() {
           ${leadBlock(lead)}
           <aside class="pubsite-sidebar">
             <div class="pubsite-sidebar-head">
-              <h2>ताजा अपडेट</h2>
+              <h2>${esc(cfg('sections.freshUpdates'))}</h2>
               <span class="pubsite-live-dot"></span>
             </div>
             <ol class="pubsite-side-list">
@@ -723,7 +793,7 @@ export function renderPublicSite() {
 
         ${grid.length ? `
         <section class="pubsite-section">
-          <div class="pubsite-section-head"><h2>थप समाचार</h2></div>
+          <div class="pubsite-section-head"><h2>${esc(cfg('sections.moreNews'))}</h2></div>
           <div class="pubsite-grid">
             ${grid.map(cardBlock).join('')}
           </div>
@@ -731,14 +801,10 @@ export function renderPublicSite() {
 
         <section class="pubsite-cta">
           <div>
-            <h2>दैनिक ब्रिफिङ इमेलमा</h2>
-            <p>दिनको मुख्य समाचार सिधै तपाईंको इनबक्समा पाउनुहोस्।</p>
+            <h2>${esc(cfg('cta.title'))}</h2>
+            <p>${esc(cfg('cta.text'))}</p>
           </div>
-          <div class="pubsite-subscribe">
-            <input type="email" placeholder="तपाईंको इमेल" id="pubEmail" aria-label="इमेल" />
-            <button class="pubsite-sub-btn" id="pubSubBtn">सब्स्क्राइब</button>
-          </div>
-          <div class="pubsite-sub-msg" id="pubSubMsg"></div>
+          ${subscribeBlock()}
         </section>
       </main>
       ${footer()}
@@ -754,35 +820,22 @@ function renderWelcome(beats = []) {
         ${digestSlotHtml()}
         <div class="pubsite-welcome">
           <div class="pubsite-welcome-hero">
-            <span class="pubsite-kicker">नयाँ पुस्ताको समाचार एजेन्सी</span>
-            <h1>स्वागत छ WellNews मा</h1>
-            <p class="pubsite-welcome-sub">नेपालको नयाँ पुस्ताको समाचार एजेन्सी — तथ्यमा आधारित, स्वतन्त्र र निष्पक्ष।</p>
+            <span class="pubsite-kicker">${esc(cfg('welcome.kicker'))}</span>
+            <h1>${esc(cfg('welcome.title'))}</h1>
+            <p class="pubsite-welcome-sub">${esc(cfg('welcome.sub'))}</p>
           </div>
           <div class="pubsite-welcome-grid">
-            <div class="pubsite-welcome-card">
-              <div class="pubsite-welcome-icon">📰</div>
-              <h3>समाचार</h3>
-              <p>राजनीति, अर्थतन्त्र, खेलकुद, प्रविधि, समाज — सबै विधाका ताजा समाचार।</p>
-            </div>
-            <div class="pubsite-welcome-card">
-              <div class="pubsite-welcome-icon">🔊</div>
-              <h3>सुन्न मिल्ने</h3>
-              <p>हरेक समाचारको सारांश आवाजमा सुन्न सकिन्छ।</p>
-            </div>
-            <div class="pubsite-welcome-card">
-              <div class="pubsite-welcome-icon">🔍</div>
-              <h3>फ्याक्ट-चेक</h3>
-              <p>प्रत्येक दाबी स्वतन्त्र रूपमा प्रमाणित गरिन्छ।</p>
-            </div>
+            ${cfgList('welcome.features').map(f => `
+              <div class="pubsite-welcome-card">
+                <div class="pubsite-welcome-icon">${esc(f.icon)}</div>
+                <h3>${esc(f.title)}</h3>
+                <p>${esc(f.text)}</p>
+              </div>`).join('')}
           </div>
           <div class="pubsite-welcome-cta">
-            <h2>पहिलो समाचार आउँदैछ…</h2>
-            <p>हाम्रो टोलीले समाचार तयार गर्दैछ। अपडेटका लागि सब्स्क्राइब गर्नुहोस्।</p>
-            <div class="pubsite-subscribe">
-              <input type="email" placeholder="तपाईंको इमेल" id="pubEmail" aria-label="इमेल" />
-              <button class="pubsite-sub-btn" id="pubSubBtn">सब्स्क्राइब</button>
-            </div>
-            <div class="pubsite-sub-msg" id="pubSubMsg"></div>
+            <h2>${esc(cfg('welcome.ctaTitle'))}</h2>
+            <p>${esc(cfg('welcome.ctaText'))}</p>
+            ${subscribeBlock()}
           </div>
         </div>
       </main>
@@ -794,19 +847,23 @@ function renderWelcome(beats = []) {
 // ---------- Mount ----------
 export function mountPublicSite() {
   if ('speechSynthesis' in window) window.speechSynthesis.cancel()
+  void ensureTtsPrefs()
 
   // Subscribe
   const subBtn = document.getElementById('pubSubBtn')
   if (subBtn) {
-    subBtn.addEventListener('click', () => {
+    subBtn.addEventListener('click', async () => {
       const email = document.getElementById('pubEmail')?.value?.trim()
       const msg = document.getElementById('pubSubMsg')
       if (!email || !email.includes('@')) {
-        if (msg) { msg.textContent = 'कृपया मान्य इमेल हाल्नुहोस्'; msg.style.color = '#c0392b' }
+        if (msg) { msg.textContent = cfg('cta.invalid'); msg.style.color = '#c0392b' }
         return
       }
-      if (msg) { msg.textContent = '✓ सब्स्क्राइब भयो! धन्यवाद।'; msg.style.color = '#1e8449' }
-      localStorage.setItem('wn:subscriber', email)
+      const ok = await subscribeNewsletter(email)
+      if (msg) {
+        msg.textContent = ok ? cfg('cta.success') : cfg('cta.failure')
+        msg.style.color = ok ? '#1e8449' : '#c0392b'
+      }
     })
   }
 

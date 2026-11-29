@@ -1,14 +1,16 @@
-// Vercel serverless function: RSS proxy
-const RSS_HOSTS = [
-  'gorkhapatraonline.com',
-  'annapurnapost.com',
-  'onlinekhabar.com',
-  'setopati.com',
-  'ratopati.com',
-  'khabarhub.com',
-  'dainiknepal.com',
-  'kathmandupost.com'
-]
+// Vercel serverless function: RSS proxy — allowlist DB feeds बाटै
+import { getFeeds } from '../server-config.js'
+
+function feedHosts(feeds) {
+  const hosts = new Set()
+  for (const feed of feeds || []) {
+    try {
+      const host = new URL(feed.url).hostname.replace(/^www\./, '').toLowerCase()
+      if (host) hosts.add(host)
+    } catch { /* अमान्य feed URL लाई केवल बेवास्ता गर्छौँ */ }
+  }
+  return [...hosts]
+}
 
 export default async function handler(req, res) {
   const target = req.query?.url
@@ -18,8 +20,17 @@ export default async function handler(req, res) {
   try { parsed = new URL(target) } catch { res.status(400).send('bad url'); return }
   if (!/^https?:$/.test(parsed.protocol)) { res.status(400).send('bad protocol'); return }
 
-  const host = parsed.hostname.replace(/^www\./, '')
-  if (!RSS_HOSTS.some(h => host === h || host.endsWith('.' + h))) {
+  let allowed
+  try {
+    allowed = feedHosts(await getFeeds(process.env))
+  } catch (e) {
+    res.status(503).send('rss config unavailable: ' + String(e.message || e).slice(0, 160))
+    return
+  }
+  if (!allowed.length) { res.status(503).send('no rss feeds configured'); return }
+
+  const host = parsed.hostname.replace(/^www\./, '').toLowerCase()
+  if (!allowed.some(h => host === h || host.endsWith('.' + h))) {
     res.status(403).send('host not allowed'); return
   }
 
@@ -40,3 +51,5 @@ export default async function handler(req, res) {
     res.status(502).send('rss fetch failed: ' + e.message)
   }
 }
+
+export const config = { maxDuration: 10 }

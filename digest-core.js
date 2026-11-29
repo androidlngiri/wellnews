@@ -3,35 +3,14 @@
  * • फटाफट: नयाँ समाचार आएपछि १–२ मिनेट
  * • बिहान/साँझ: दिनमा दुई पटक ५ मिनेटको सारांश
  * सबै स्क्रिप्ट शुद्ध नेपाली, MP3 Supabase Storage मा।
+ * कन्फिग/प्रम्प्ट/लेबल Supabase app_config बाट मात्र लोड हुन्छ।
  */
-import {
-  dbConfig, dbFetch, llmChain, generate, cleanNepali, hasLatin
-} from './pipeline-core.js'
+import { dbConfig, dbFetch } from './server-db.js'
+import { getConfigKey, loadFullConfig, required } from './server-config.js'
+import { llmChain } from './llm-core.js'
+import { generate, cleanNepali, hasLatin, renderPrompt } from './pipeline-core.js'
 import { synthesizeSpeech } from './tts-core.js'
 import { queueDigestSocial } from './social-core.js'
-
-const BUCKET = 'digests'
-const MAX_STORIES = { fatafat: 5, morning: 10, evening: 10 }
-const TARGET_CHARS = { fatafat: '४५०–६५०', morning: '३४००–३९००', evening: '३४००–३९००' }
-
-const BULLETIN_SYSTEM = [
-  'तपाईं वेलन्युजका अनुभवी नेपाली समाचार वाचक हुनुहुन्छ। रेडियो समाचार बुलेटिनजस्तै स्वाभाविक, स्पष्ट र सम्मानजनक नेपालीमा लेख्नुहुन्छ।',
-  'कडा नियम:',
-  '- केवल देवनागरी नेपाली। कुनै अंग्रेजी अक्षर, शब्द वा संक्षेप नलेख्नुहोस्।',
-  '- Markdown, heading, bullet, कोड फेन्स, उद्धरण चिन्ह नप्रयोग गर्नुहोस्। सादा पाठ मात्र।',
-  '- श्रोताले सुन्दै गरेको जस्तो छोटो वाक्य प्रयोग गर्नुहोस्। लामो वाक्य नलेख्नुहोस्।',
-  '- दिइएका समाचारमा भएको तथ्य मात्र भन्नुहोस्। नयाँ नाम, संख्या वा दाबी नथप्नुहोस्।',
-  '- सुरुमा छोटो परिचय, त्यसपछि क्रमशः समाचार, अन्त्यमा एक लाइन समापन लेख्नुहोस्।',
-  '- क्रम नेपाली अंक/शब्दमा दिनुहोस्: एक। दुई। तीन। ...',
-  '- शीर्षक दोहोर्याउनु बिना समाचारको सार बोल्नुहोस्।'
-].join('\n')
-
-const POLISH_SYSTEM = [
-  'तपाईं वेलन्युजका वरिष्ठ नेपाली सम्पादक हुनुहुन्छ।',
-  'दिइएको समाचार बुलेटिनमा भएको कुनै पनि रोमन अक्षर वा अंग्रेजी शब्दलाई स्वाभाविक देवनागरी नेपालीमा बदल्नुहोस्।',
-  '- क्रम, तथ्य, संख्या र अर्थ नबदल्नुहोस्।',
-  '- Markdown वा चिन्ह नप्रयोग गर्नुहोस्। सम्पादित पूरा बुलेटिन मात्र फिर्ता गर्नुहोस्।'
-].join('\n')
 
 function nepalDateKey(d = new Date()) {
   return new Intl.DateTimeFormat('en-CA', {
@@ -50,71 +29,60 @@ function storyStoriesText(stories) {
   ].join('\n')).join('\n\n')
 }
 
-/** LLM उपलब्ध नभए पनि बुलेटिन चलिरहोस् — समाचारबाटै सरल स्क्रिप्ट */
-function fallbackScript(stories, kind) {
-  const intro = kind === 'fatafat'
-    ? 'वेलन्युज फटाफट। अहिलेका मुख्य समाचारहरू।'
-    : kind === 'morning'
-      ? 'सुप्रभात। वेलन्युजको बिहानको सारांश सुरु हुँदैछ।'
-      : 'सुसाँझ। वेलन्युजको साँझको सारांश सुरु हुँदैछ।'
-  const marks = ['एक', 'दुई', 'तीन', 'चार', 'पाँच', 'छ', 'सात', 'आठ', 'नौ', 'दश']
-  const per = kind === 'fatafat' ? 130 : 330
-  const items = stories.slice(0, 10).map((s, i) => {
+/** LLM उपलब्ध नभए पनि बुलेटिन चलिरहोस् — समाचारबाटै सरल स्क्रिप्ट (config बाट) */
+function fallbackScript(stories, kind, cfg) {
+  const intro = required(cfg, `digest.intro.${kind}`)
+  const marks = required(cfg, 'digest.marks')
+  const per = required(cfg, `digest.perStoryChars.${kind}`)
+  const limit = Number(required(cfg, 'digest.storyLimit'))
+  const items = stories.slice(0, limit).map((s, i) => {
     const body = String(s.body || '').replace(/\s+/g, ' ')
     const first = body.split(/(?<=[।?!])\s+/).filter(Boolean)[0] || s.title
     const brief = first.length > per ? first.slice(0, per).replace(/\s+\S*$/, '') + '।' : first
     return `${marks[i] || ''}। ${brief}`.replace(/^।\s*/, '')
   })
-  const outro = kind === 'fatafat'
-    ? 'यी थिए अहिलेका मुख्य समाचार। वेलन्युजमा निरन्तर अपडेट हेर्नुहोस्।'
-    : 'आजका मुख्य समाचार यसैँगरी सकिए। थप जानकारी वेलन्युजमा उपलब्ध छ।'
+  const outro = required(cfg, `digest.outro.${kind === 'fatafat' ? 'fatafat' : 'daily'}`)
   return cleanNepali([intro, ...items, outro].join('\n\n'))
 }
 
-async function bulletinScript(stories, kind, chain, log) {
-  const n = stories.length
-  const label = kind === 'fatafat' ? 'फटाफट' : kind === 'morning' ? 'बिहानको सारांश' : 'साँझको सारांश'
-  const intro = kind === 'fatafat'
-    ? `तल ${n} वटा हालै प्रकाशित समाचार छन्। १–२ मिनेटको “वेलन्युज फटाफट” बुलेटिन लेख्नुहोस्। सबै समाचार क्रमशः समेट्नुहोस्। सुरुमा “वेलन्युज फटाफट। अहिलेका मुख्य समाचारहरू।” भन्नुहोस्।`
-    : `तलका समाचारमा आधारित ${label} तयार गर्नुहोस्। ${kind === 'morning' ? 'सुरुमा “सुप्रभात। वेलन्युजको बिहानको सारांश सुरु हुँदैछ।”' : 'सुरुमा “सुसाँझ। वेलन्युजको साँझको सारांश सुरु हुँदैछ।”'} भन्नुहोस्। मुख्य ८–१० समाचार समेट्नुहोस्। अन्त्यमा आजका समाचार यसैँगरी सकिएको जानकारी दिनुहोस्।`
-
-  const prompt = [
-    intro,
-    `कुल लम्बाइ ${TARGET_CHARS[kind]} अक्षर।`,
-    '',
-    storyStoriesText(stories),
-    '',
-    'माथिको जानकारीमा आधारित पूरा बुलेटिन लेख्नुहोस्।'
-  ].join('\n')
+async function bulletinScript(stories, kind, chain, cfg, log) {
+  const prompt = renderPrompt(required(cfg, 'prompts.bulletin.user'), {
+    intro: required(cfg, `digest.intro.${kind}`),
+    count: String(stories.length),
+    targetChars: required(cfg, `digest.targetChars.${kind}`),
+    stories: storyStoriesText(stories),
+    instruction: required(cfg, 'prompts.bulletin.instruction')
+  })
 
   let raw
   try {
-    raw = await generate(chain, BULLETIN_SYSTEM, prompt, log)
+    raw = await generate(chain, required(cfg, 'prompts.bulletin.system'), prompt, log)
   } catch (e) {
     log(`LLM अनुपलब्ध — समाचारबाटै बुलेटिन: ${String(e.message).slice(0, 90)}`)
-    return validateScript(fallbackScript(stories, kind), stories, kind)
+    return validateScript(fallbackScript(stories, kind, cfg), stories, kind, cfg)
   }
   let script = cleanNepali(raw)
 
   if (hasLatin(script)) {
     log('बुलेटिनमा रोमन अक्षर — नेपालीकरण पास')
     try {
-      raw = await generate(chain, POLISH_SYSTEM, `${script}\n\nसबै रोमन अक्षर हटाएर शुद्ध देवनागरी नेपालीमा पूरा बुलेटिन फिर्ता गर्नुहोस्।`, log)
+      const polishPrompt = String(required(cfg, 'digest.polishPrompt'))
+        .replace('{script}', script)
+      raw = await generate(chain, required(cfg, 'prompts.bulletin.polish'), polishPrompt, log)
       script = cleanNepali(raw)
     } catch (e) {
       log(`नेपालीकरण असफल — fallback: ${String(e.message).slice(0, 90)}`)
-      script = fallbackScript(stories, kind)
+      script = fallbackScript(stories, kind, cfg)
     }
   }
-  return validateScript(script, stories, kind)
+  return validateScript(script, stories, kind, cfg)
 }
 
-function validateScript(script, stories, kind) {
+function validateScript(script, stories, kind, cfg) {
   if (hasLatin(script)) throw new Error('बुलेटिन नेपालीकरण गर्न सकिएन')
   if ((script.match(/[\u0900-\u097F]/g) || []).length < 120) throw new Error('बुलेटिन धेरै छोटो छ')
 
-  // ५ मिनेट पूरा गर्न छोटो स्क्रिप्टमा समाचारका थप वाक्य जोड्छौँ
-  const min = kind === 'fatafat' ? 480 : 3300
+  const min = Number(required(cfg, `digest.minChars.${kind}`))
   if (script.length < min) {
     const extra = []
     for (const s of stories) {
@@ -133,13 +101,13 @@ function validateScript(script, stories, kind) {
   }
 
   if (hasLatin(script)) throw new Error('थप वाक्य नेपालीकरण गर्न सकिएन')
-  // TTS खण्ड सीमाभित्र रहोस्
-  if (script.length > 11_500) script = script.slice(0, 11_500).replace(/\s+\S*$/, '') + '।'
+  const max = Number(required(cfg, 'digest.maxScriptChars'))
+  if (script.length > max) script = script.slice(0, max).replace(/\s+\S*$/, '') + '।'
   return script
 }
 
-async function uploadMp3(db, filename, buf) {
-  const r = await fetch(`${db.url}/storage/v1/object/${BUCKET}/${filename}`, {
+async function uploadMp3(db, bucket, filename, buf) {
+  const r = await fetch(`${db.url}/storage/v1/object/${bucket}/${filename}`, {
     method: 'POST',
     headers: {
       apikey: db.key,
@@ -152,7 +120,7 @@ async function uploadMp3(db, filename, buf) {
   })
   const txt = await r.text()
   if (!r.ok) throw new Error(`storage upload: ${r.status} ${txt.slice(0, 180)}`)
-  return `${db.url}/storage/v1/object/public/${BUCKET}/${filename}`
+  return `${db.url}/storage/v1/object/public/${bucket}/${filename}`
 }
 
 /**
@@ -160,10 +128,18 @@ async function uploadMp3(db, filename, buf) {
  * @returns {{ok:boolean, skipped?:boolean, reason?:string, id?:string, audioUrl?:string}}
  */
 export async function generateDigest({ env = process.env, kind = 'fatafat', force = false, log = () => {} } = {}) {
-  if (!['fatafat', 'morning', 'evening'].includes(kind)) throw new Error('अमान्य बुलेटिन प्रकार')
+  // डटेड required() कुञ्जीहरू (digest.*, prompts.*, tts.*) रूट app_config बाट हल हुन्छन्।
+  const [cfg, labels, tts] = await Promise.all([
+    loadFullConfig(env),
+    getConfigKey(env, 'digestLabels'),
+    getConfigKey(env, 'tts')
+  ])
+  const kinds = required(cfg, 'digest.kinds')
+  if (!kinds.includes(kind)) throw new Error('अमान्य बुलेटिन प्रकार')
+
   const db = dbConfig(env)
-  const chain = llmChain(env)
-  if (!chain.length) throw new Error('LLM key सेट गरिएको छैन')
+  const chain = await llmChain(env)
+  if (!chain.length) log('LLM chain खाली — कन्फिग-आधारित बुलेटिन प्रयोग हुनेछ')
 
   const slot = kind === 'fatafat' ? null : nepalDateKey()
 
@@ -172,39 +148,36 @@ export async function generateDigest({ env = process.env, kind = 'fatafat', forc
     if (dup?.length) return { ok: true, skipped: true, reason: 'आजको बुलेटिन पहिले नै छ', kind, slot }
   }
 
-  let since
-  if (kind === 'fatafat' && !force) {
-    const last = await dbFetch(db, 'audio_digests', {
-      query: '?select=created_at&kind=eq.fatafat&order=created_at.desc&limit=1'
-    })
-    since = last?.[0]?.created_at ? new Date(last[0].created_at) : new Date(Date.now() - 30 * 60_000)
-  } else {
-    since = new Date(Date.now() - 16 * 60 * 60_000)
-  }
-
+  const sinceMs = required(cfg, `digest.sinceMs.${kind === 'fatafat' ? 'fatafat' : 'daily'}`)
+  const since = new Date(Date.now() - Number(sinceMs))
+  const limit = required(cfg, `digest.maxStories.${kind}`)
   const query = [
     '?select=id,title,body,beat,published_at',
     'stage=eq.5',
     `published_at=gt.${encodeURIComponent(since.toISOString())}`,
-    `order=published_at.desc&limit=${MAX_STORIES[kind]}`
+    `order=published_at.desc&limit=${limit}`
   ].join('&')
   let stories = await dbFetch(db, 'stories', { query })
   stories = (stories || []).filter(s => s.title && /[\u0900-\u097F]/.test(s.title) && !hasLatin(s.title))
   if (!stories.length) return { ok: true, skipped: true, reason: 'नयाँ प्रकाशित समाचार छैन', kind, slot, since: since.toISOString() }
 
   log(`${kind}: ${stories.length} समाचारबाट बुलेटिन तयार गर्दै`)
-  const script = await bulletinScript(stories, kind, chain, log)
-  const audio = await synthesizeSpeech({ text: script, voice: 'female', mood: kind === 'fatafat' ? 'excited' : 'anchor', env })
+  const script = await bulletinScript(stories, kind, chain, cfg, log)
+  const voice = required(cfg, 'tts.defaultVoice')
+  const mood = required(cfg, `tts.digestMoods.${kind}`)
+  // एउटै कन्फिग सबै खण्डहरूमा पास गर्छौँ — प्रति-खण्ड DB कल हुँदैन।
+  const audio = await synthesizeSpeech({ text: script, voice, mood, env, config: tts })
   log(`${kind}: अडियो तयार (${audio.durationSeconds} सेकेन्ड, ${audio.engine}, ${audio.chunks} खण्ड)`)
 
+  const bucket = required(cfg, 'digest.bucket')
   const stamp = nepalDateKey().replace(/-/g, '')
   const filename = `${kind}-${stamp}-${Date.now().toString(36)}.mp3`
-  const audioUrl = await uploadMp3(db, filename, audio.buf)
+  const audioUrl = await uploadMp3(db, bucket, filename, audio.buf)
 
   const row = {
     id: newId(kind),
     kind,
-    title: kind === 'fatafat' ? 'न्युज फटाफट' : kind === 'morning' ? 'बिहानको सारांश' : 'साँझको सारांश',
+    title: required(labels, kind),
     script,
     audio_url: audioUrl,
     duration_seconds: audio.durationSeconds,
@@ -215,7 +188,6 @@ export async function generateDigest({ env = process.env, kind = 'fatafat', forc
     slot,
     created_at: new Date().toISOString()
   }
-  // force ले पुनः उत्पादन गर्दा पुरानो_slot हटाउँछ (unique index बचाउन)
   if (slot && force) {
     try {
       await dbFetch(db, 'audio_digests', {
@@ -226,7 +198,6 @@ export async function generateDigest({ env = process.env, kind = 'fatafat', forc
   await dbFetch(db, 'audio_digests', { method: 'POST', body: row, prefer: 'return=minimal' })
   log(`${kind}: प्रकाशित ✓`)
 
-  // सामाजिक सञ्जालमा स्वतः पोस्टको लागि queue (Facebook मात्र; token नभए blocked)
   try {
     await queueDigestSocial({ env, digest: row, log })
   } catch (e) {
@@ -241,10 +212,12 @@ export async function generateDigest({ env = process.env, kind = 'fatafat', forc
 }
 
 export async function listDigests({ env = process.env, kind = null, limit = 12 } = {}) {
+  const cfg = await loadFullConfig(env)
   const db = dbConfig(env)
   const n = Math.max(1, Math.min(30, Number(limit) || 12))
   const parts = ['?select=id,kind,title,script,audio_url,duration_seconds,headlines,headline_count,engine,slot,created_at']
-  if (['fatafat', 'morning', 'evening'].includes(kind)) parts.push(`kind=eq.${kind}`)
+  const kinds = required(cfg, 'digest.kinds')
+  if (kinds.includes(kind)) parts.push(`kind=eq.${kind}`)
   parts.push(`order=created_at.desc&limit=${n}`)
   const rows = await dbFetch(db, 'audio_digests', { query: parts.join('&') })
   return rows || []

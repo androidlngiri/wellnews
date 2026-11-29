@@ -4,6 +4,15 @@
  */
 
 import { supabase, hasSupabase, signIn, signOut, signUp, getCurrentUser, getUserRole } from './supabase.js'
+import { CONFIG } from './data.js'
+
+const adminText = key => {
+  const v = String(key || '').split('.').reduce(
+    (value, part) => (value && typeof value === 'object') ? value[part] : undefined,
+    CONFIG.admin
+  )
+  return typeof v === 'string' || typeof v === 'number' ? String(v) : ''
+}
 
 let currentUser = null
 let currentRole = null
@@ -51,8 +60,8 @@ export function initAuthUI() {
 
   const updateAuthBtn = () => {
     const u = getUser()
-    if (u) authBtn.textContent = '👤 ' + (u.email || 'Admin')
-    else authBtn.textContent = '🔐 लगिन'
+    if (u) authBtn.textContent = adminText('auth.accountPrefix') + (u.email || adminText('auth.account'))
+    else authBtn.textContent = adminText('auth.loginPrefix') + adminText('auth.login')
   }
   updateAuthBtn()
 
@@ -63,7 +72,7 @@ export function initAuthUI() {
       return
     }
     if (!hasSupabase) {
-      alert('Dev mode: Supabase सेट गरिएको छैन — admin access स्वतः छ')
+      alert(adminText('login.devNotice'))
       return
     }
     const modal = document.getElementById('loginModal')
@@ -84,7 +93,7 @@ export function initAuthUI() {
         if (modal) modal.hidden = true
         updateAuthBtn()
       } catch (e) {
-        if (err) err.textContent = e.message || 'लगिन असफल'
+        if (err) err.textContent = e.message || adminText('login.failure')
       }
     })
   }

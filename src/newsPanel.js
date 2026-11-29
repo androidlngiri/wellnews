@@ -7,8 +7,9 @@ import {
   fetchNepaliRSS, fetchGlobalNews, fetchAllNews,
   CATEGORIES, getCategoryLabel, sourceColor, apiKeyStatus
 } from './news.js'
-import { createStory } from './data.js'
+import { createStory, bus, getAppState, setAppState, CONFIG } from './data.js'
 import { translateStoryTitle } from './llm.js'
+import { nepaliDigits, nepaliClock, nepaliDateShort } from './nepali-date.js'
 
 let state = { tab: 'nepali', category: 'general', loading: false }
 let cache = { nepali: [], global: [], errors: [], hasApiKeys: false }
@@ -17,18 +18,37 @@ const esc = s => String(s ?? '')
   .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
   .replace(/"/g, '&quot;').replace(/'/g, '&#39;')
 
+const nested = (obj, key) => String(key || '').split('.').reduce(
+  (v, k) => (v && typeof v === 'object') ? v[k] : undefined,
+  obj
+)
+const newsText = (key, vars = {}) => {
+  const v = nested(CONFIG.admin, `news.${key}`)
+  let out = (typeof v === 'string' || typeof v === 'number') ? String(v) : ''
+  for (const [k, val] of Object.entries(vars)) out = out.split(`{${k}}`).join(String(val))
+  return out
+}
+const newsColor = key => {
+  const v = nested(CONFIG.admin, `colors.${key}`)
+  return (typeof v === 'string' && v) ? v : 'currentColor'
+}
+const siteText = key => {
+  const v = nested(CONFIG.site, key)
+  return (typeof v === 'string' || typeof v === 'number') ? String(v) : ''
+}
+
 const fmtTime = iso => {
   const d = new Date(iso)
   const diff = Date.now() - d.getTime()
   if (isNaN(diff)) return ''
   const m = Math.floor(diff / 60000)
-  if (m < 1) return 'अहिले'
-  if (m < 60) return `${m} मिनेट अघि`
+  if (m < 1) return newsText('time.now')
+  if (m < 60) return newsText('time.minutes', { n: nepaliDigits(m) })
   const h = Math.floor(m / 60)
-  if (h < 24) return `${h} घण्टा अघि`
+  if (h < 24) return newsText('time.hours', { n: nepaliDigits(h) })
   const days = Math.floor(h / 24)
-  if (days < 7) return `${days} दिन अघि`
-  return d.toLocaleDateString('ne-NP', { day: 'numeric', month: 'short' })
+  if (days < 7) return newsText('time.days', { n: nepaliDigits(days) })
+  return nepaliDateShort(d)
 }
 
 export function createNewsPanel() {
@@ -37,33 +57,33 @@ export function createNewsPanel() {
   panel.innerHTML = `
     <div class="news-header">
       <div class="news-tabs">
-        <button class="news-tab active" data-tab="nepali">नेपाली स्रोत</button>
-        <button class="news-tab" data-tab="global">वैश्विक</button>
-        <button class="news-tab" data-tab="mixed">मिश्रित</button>
+        <button class="news-tab active" data-tab="nepali">${esc(newsText('tabs.nepali'))}</button>
+        <button class="news-tab" data-tab="global">${esc(newsText('tabs.global'))}</button>
+        <button class="news-tab" data-tab="mixed">${esc(newsText('tabs.mixed'))}</button>
       </div>
       <div class="news-filters">
         <select class="news-select" data-role="category">
-          ${CATEGORIES.map(c => `<option value="${c.id}">${c.label}</option>`).join('')}
+          ${CATEGORIES.map(c => `<option value="${c.id}">${esc(c.label)}</option>`).join('')}
         </select>
-        <button class="news-btn" data-role="refresh" title="ताजा समाचार">
+        <button class="news-btn" data-role="refresh" title="${esc(newsText('refreshTitle'))}">
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
             <path d="M23 4v6h-6"/><path d="M1 20v-6h6"/>
             <path d="M3.5 9a9 9 0 0 1 14.9-3.4L23 10M1 14l4.6 4.4A9 9 0 0 0 20.5 15"/>
           </svg>
         </button>
-        <label class="switch" title="नयाँ समाचार स्वतः पाइपलाइनमा आइडिया बनाउने">
+        <label class="switch" title="${esc(newsText('autoTitle'))}">
           <input type="checkbox" data-role="auto">
           <span class="track"><span class="knob"></span></span>
-          <span class="switch-lbl">स्वतः आइडिया</span>
+          <span class="switch-lbl">${esc(newsText('autoLabel'))}</span>
         </label>
         <span class="news-count" data-role="count">—</span>
       </div>
     </div>
     <div class="news-content" data-role="content">
-      <div class="news-loading">समाचार लोड हुँदै...</div>
+      <div class="news-loading">${esc(newsText('loading'))}</div>
     </div>
     <div class="news-footer">
-      <span data-role="updated">अपडेट हुँदै...</span>
+      <span data-role="updated">${esc(newsText('updatedPending'))}</span>
       <span class="api-status" data-role="status"></span>
     </div>
   `
@@ -97,11 +117,18 @@ export function mountNewsPanel(container) {
 
   panel.querySelector('[data-role="refresh"]').addEventListener('click', () => load(panel, true))
 
-  // स्वतः आइडिया इन्जेस्ट
+  // स्वतः आइडिया इन्जेस्ट (state Supabase app_state बाट)
   const autoBox = panel.querySelector('[data-role="auto"]')
-  autoBox.checked = localStorage.getItem(AUTO_KEY) === '1'
+  autoBox.checked = autoIngest
+  void prefsReady.then(() => {
+    autoBox.checked = autoIngest
+    if (autoIngest && !autoTimer && currentArticles().length) {
+      ingestTop(panel, 5)
+      startAuto(panel)
+    }
+  })
   autoBox.addEventListener('change', () => {
-    localStorage.setItem(AUTO_KEY, autoBox.checked ? '1' : '0')
+    setAutoIngest(autoBox.checked)
     if (!autoBox.checked) return stopAuto()
 
     if (currentArticles().length) {
@@ -123,22 +150,34 @@ export function mountNewsPanel(container) {
 }
 
 /* ---------- स्वतः आइडिया ---------- */
-const AUTO_KEY = 'wn:autoIngest'
-const SEEN_KEY = 'wn:ingested'
+const AUTO_KEY = 'news.autoIngest'
+const SEEN_KEY = 'news.seen'
 let autoTimer = null
+let autoIngest = false
+let seen = new Set()
 
-function seenSet() {
-  try { return new Set(JSON.parse(localStorage.getItem(SEEN_KEY) || '[]')) } catch { return new Set() }
+async function initNewsPrefs() {
+  const [auto, seenList] = await Promise.all([
+    getAppState(AUTO_KEY, false),
+    getAppState(SEEN_KEY, [])
+  ])
+  autoIngest = auto === true || auto === '1'
+  seen = new Set(Array.isArray(seenList) ? seenList : [])
 }
-function saveSeen(set) {
-  try { localStorage.setItem(SEEN_KEY, JSON.stringify([...set].slice(-400))) } catch { /* ignore */ }
+const prefsReady = initNewsPrefs()
+
+function setAutoIngest(value) {
+  autoIngest = !!value
+  void setAppState(AUTO_KEY, autoIngest)
+}
+function saveSeen() {
+  void setAppState(SEEN_KEY, [...seen].slice(-400))
 }
 
 function ingestTop(panel, n = 3) {
   const articles = currentArticles()
   if (!articles.length) return 0
 
-  const seen = seenSet()
   let added = 0
 
   for (const a of articles) {
@@ -148,7 +187,7 @@ function ingestTop(panel, n = 3) {
     const story = createStory({
       title: a.title,
       description: a.description,
-      sourceName: a.source?.name || 'RSS',
+      sourceName: a.source?.name || newsText('sourceFallback'),
       url: a.url
     })
 
@@ -157,16 +196,20 @@ function ingestTop(panel, n = 3) {
       added++
       // अंग्रेजी शीर्षक भए नेपालीमा अनुवाद गर्ने
       translateStoryTitle(story).then(() => {
-        if (window.bus) window.bus.dispatchEvent(new CustomEvent('stories', { detail: { type: 'updated', story } }))
+        bus.dispatchEvent(new CustomEvent('stories', { detail: { type: 'updated', story } }))
       })
     }
   }
 
-  saveSeen(seen)
+  saveSeen()
 
   if (added > 0) {
     if (window.toast) {
-      window.toast('पाइपलाइनमा थपियो', `<div style="margin-top:4px">${added} नयाँ आइडिया कार्ड सम्पादकीय पाइपलाइनमा गए</div>`, '#e2b04a')
+      window.toast(
+        newsText('toastAdded'),
+        `<div style="margin-top:4px">${esc(newsText('toastAddedBody', { n: nepaliDigits(added) }))}</div>`,
+        newsColor('gold')
+      )
     }
     const badge = panel.querySelector('[data-role="ingest-count"]')
     if (badge) badge.textContent = `+${added}`
@@ -194,7 +237,7 @@ async function load(panel, force = false) {
 
   const content = panel.querySelector('[data-role="content"]')
   const hasCache = currentArticles().length > 0
-  if (!hasCache) content.innerHTML = '<div class="news-loading">समाचार लोड हुँदै...</div>'
+  if (!hasCache) content.innerHTML = `<div class="news-loading">${esc(newsText('loading'))}</div>`
 
   try {
     if (state.tab === 'nepali') {
@@ -216,15 +259,15 @@ async function load(panel, force = false) {
     }
     render(panel)
   } catch (e) {
-    content.innerHTML = `<div class="news-error">समाचार लोड गर्न सकिएन<br><small>${esc(e.message)}</small></div>`
+    content.innerHTML = `<div class="news-error">${esc(newsText('loadFailed'))}<br><small>${esc(e.message)}</small></div>`
   } finally {
     state.loading = false
     panel.querySelector('[data-role="updated"]').textContent =
-      `अपडेट: ${new Date().toLocaleTimeString('ne-NP', { hour: '2-digit', minute: '2-digit' })}`
+      `${newsText('updated')} ${nepaliClock().split(':').slice(0, 2).join(':')}`
     updateStatus(panel)
 
     // स्वतः आइडिया सक्रिय छ भने लोड सकिएपछि इन्जेस्ट
-    if (localStorage.getItem(AUTO_KEY) === '1' && !autoTimer) {
+    if (autoIngest && !autoTimer) {
       ingestTop(panel, 5)
       startAuto(panel)
     }
@@ -236,17 +279,17 @@ function updateStatus(panel) {
   const errs = cache.errors || []
 
   if (state.tab === 'global' && !cache.hasApiKeys) {
-    el.textContent = '⚠ API key सेट गरिएको छैन'
-    el.style.color = '#e2b04a'
+    el.textContent = newsText('status.noApiKeys')
+    el.style.color = newsColor('gold')
     return
   }
   if (errs.length === 0) {
-    el.textContent = '✓ सबै स्रोत सक्रिय'
-    el.style.color = '#4fbf7b'
+    el.textContent = newsText('status.allSources')
+    el.style.color = newsColor('green')
   } else {
-    el.textContent = `⚠ ${errs.length} स्रोतमा समस्या`
-    el.style.color = '#e2b04a'
-    console.warn('WellNews स्रोत त्रुटि:', errs)
+    el.textContent = newsText('status.sourceProblem', { n: nepaliDigits(errs.length) })
+    el.style.color = newsColor('gold')
+    console.warn(newsText('log.sourceError'), errs)
   }
 }
 
@@ -261,20 +304,19 @@ function render(panel) {
   const content = panel.querySelector('[data-role="content"]')
   const articles = currentArticles()
 
-  panel.querySelector('[data-role="count"]').textContent = `${articles.length} लेख`
+  panel.querySelector('[data-role="count"]').textContent = `${nepaliDigits(articles.length)} ${newsText('countUnit')}`
 
   if (!articles.length) {
     if (state.tab === 'global' && !cache.hasApiKeys) {
       content.innerHTML = `
         <div class="news-empty">
           <div>
-            <b style="color:#e2b04a">वैश्विक API key सेट गरिएको छैन</b><br>
-            <span style="font-size:11.5px">परियोजनाको <code>.env</code> फाइलमा
-            <code>VITE_NEWSAPI_KEY</code> (वा GNews/NewsData) हाल्नुहोस् र सर्भर पुनः सुरु गर्नुहोस्।</span>
+            <b style="color:${newsColor('gold')}">${esc(newsText('emptyApiTitle'))}</b><br>
+            <span style="font-size:11.5px">${esc(newsText('emptyApiHint', { keys: newsText('apiKeyNames') }))}</span>
           </div>
         </div>`
     } else {
-      content.innerHTML = '<div class="news-empty">कुनै समाचार फेला परेन। ताजा गर्नुहोस्।</div>'
+      content.innerHTML = `<div class="news-empty">${esc(newsText('empty'))}</div>`
     }
     return
   }
@@ -283,20 +325,20 @@ function render(panel) {
     const c = sourceColor(a.source.id)
     return `
       <article class="news-item" data-url="${esc(a.url)}" tabindex="0">
-        ${a.image ? `<div class="news-img" style="background-image:url('${esc(a.image)}')"></div>` : '<div class="news-img news-img-empty">वेलन्युज</div>'}
+        ${a.image ? `<div class="news-img" style="background-image:url('${esc(a.image)}')"></div>` : `<div class="news-img news-img-empty">${esc(siteText('brand'))}</div>`}
         <div class="news-body">
           <div class="news-meta">
             <span class="news-source" style="background:${c}">${esc(a.source.name)}</span>
             <span class="news-time">${fmtTime(a.publishedAt)}</span>
             <span class="news-cat">${getCategoryLabel(a.category)}</span>
-            ${a.language === 'en' ? '<span class="news-cat">EN</span>' : ''}
+            ${a.language === 'en' ? `<span class="news-cat">${esc(newsText('englishBadge'))}</span>` : ''}
           </div>
           <h4 class="news-title">${esc(a.title)}</h4>
           ${a.description ? `<p class="news-desc">${esc(a.description)}</p>` : ''}
           <div class="news-actions">
-            <button class="news-act" data-act="open">खोल्नुहोस्</button>
-            <button class="news-act" data-act="assign">असाइनमेन्ट</button>
-            <button class="news-act" data-act="copy">लिङ्क</button>
+            <button class="news-act" data-act="open">${esc(newsText('actions.open'))}</button>
+            <button class="news-act" data-act="assign">${esc(newsText('actions.assign'))}</button>
+            <button class="news-act" data-act="copy">${esc(newsText('actions.copy'))}</button>
           </div>
         </div>
       </article>`
@@ -323,9 +365,9 @@ function bindItems(panel) {
       const btn = e.currentTarget
       try {
         await navigator.clipboard.writeText(url)
-        flash(btn, '✓ कपी भयो', '#4fbf7b')
+        flash(btn, newsText('copied'), newsColor('green'))
       } catch {
-        flash(btn, '✗ असफल', '#e0384a')
+        flash(btn, newsText('copyFailed'), newsColor('accent'))
       }
     })
 
@@ -341,15 +383,19 @@ function bindItems(panel) {
       if (story) {
         // अंग्रेजी शीर्षक भए नेपालीमा अनुवाद गर्ने
         translateStoryTitle(story).then(() => {
-          if (window.bus) window.bus.dispatchEvent(new CustomEvent('stories', { detail: { type: 'updated', story } }))
+          bus.dispatchEvent(new CustomEvent('stories', { detail: { type: 'updated', story } }))
         })
-        flash(btn, '✓ पाइपलाइनमा', '#4fbf7b')
+        flash(btn, newsText('added'), newsColor('green'))
         if (window.toast) {
-          window.toast('आइडिया कार्ड बनाइयो', `<div style="margin-top:4px">${title}</div>
-            <div style="margin-top:3px;font-size:10.5px;color:var(--dim-2)">${story.b} डेस्क · ${source}</div>`, '#37a894')
+          window.toast(
+            newsText('toastIdea'),
+            `<div style="margin-top:4px">${esc(title)}</div>
+             <div style="margin-top:3px;font-size:10.5px;color:var(--dim-2)">${esc(story.b)} ${esc(newsText('deskLabel'))} · ${esc(source)}</div>`,
+            newsColor('teal')
+          )
         }
       } else {
-        flash(btn, '• पहिले नै छ', '#e2b04a')
+        flash(btn, newsText('duplicate'), newsColor('gold'))
       }
     })
   })

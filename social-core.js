@@ -10,18 +10,22 @@ import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { dbConfig, dbFetch } from './pipeline-core.js'
+import { getConfigKey, required } from './server-config.js'
 import { COVER_DATA_URL } from './social-cover.js'
 
-const BUCKET = 'social'
 const CORE_VERSION = '0.11.0'
 const CORE_CDN = [
   `https://unpkg.com/@ffmpeg/core@${CORE_VERSION}/dist`,
   `https://cdn.jsdelivr.net/npm/@ffmpeg/core@${CORE_VERSION}/dist`
 ]
-const MAX_ATTEMPTS = 3
 
 const nowIso = () => new Date().toISOString()
 const truncate = (s, n = 280) => String(s || '').slice(0, n)
+
+/** app_config.social — bucket/platform/siteUrl/captions/maxAttempts */
+function socialConfig(env) {
+  return getConfigKey(env, 'social')
+}
 
 function facebookConfig(env) {
   const pageId = String(env.FB_PAGE_ID || '').trim()
@@ -32,28 +36,31 @@ function facebookConfig(env) {
 /** डाइजेस्ट प्रकाशित भएपछि队列 मा हाल्छ — facebook नभए पनि blocked रेकर्ड राख्छ */
 export async function queueDigestSocial({ env = process.env, digest = {}, log = () => {} } = {}) {
   if (!digest?.id) return { skipped: true, reason: 'digest id छैन' }
+  const cfg = await socialConfig(env)
+  const platform = String(required(cfg, 'platform'))
+  const captions = required(cfg, 'captions')
   const db = dbConfig(env)
   const fb = facebookConfig(env)
 
   const existing = await dbFetch(db, 'social_posts', {
-    query: `?select=id,status&digest_id=eq.${encodeURIComponent(digest.id)}&platform=eq.facebook&limit=1`
+    query: `?select=id,status&digest_id=eq.${encodeURIComponent(digest.id)}&platform=eq.${platform}&limit=1`
   })
   if (existing?.length) return { skipped: true, reason: 'पहिले नै queue भइसकेको छ', status: existing[0].status }
 
   const headlines = Array.isArray(digest.headlines) ? digest.headlines : []
   const description = [
-    digest.title || 'वेलन्युज समाचार',
+    digest.title || String(required(captions, 'defaultTitle')),
     headlines.slice(0, 3).join('। '),
-    'पूरो समाचार वेलन्युजमा सुन्नुहोस्।',
-    'https://wellnews.vercel.app'
+    String(required(captions, 'footer')),
+    String(required(cfg, 'siteUrl'))
   ].filter(Boolean).join('। ')
 
   const row = {
-    id: `fb${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`,
+    id: `${platform.slice(0, 2)}${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`,
     digest_id: digest.id,
-    platform: 'facebook',
+    platform,
     kind: digest.kind || 'fatafat',
-    title: digest.title || 'वेलन्युज अडियो बुलेटिन',
+    title: digest.title || String(required(captions, 'defaultDigestTitle')),
     description,
     audio_url: digest.audio_url || '',
     duration_seconds: Number(digest.duration_seconds) || 0,
@@ -64,7 +71,7 @@ export async function queueDigestSocial({ env = process.env, digest = {}, log = 
     created_at: nowIso()
   }
   await dbFetch(db, 'social_posts', { method: 'POST', body: row, prefer: 'return=minimal' })
-  log(`facebook queue: ${row.status} (${digest.kind || 'fatafat'})`)
+  log(`${platform} queue: ${row.status} (${digest.kind || 'fatafat'})`)
   return { ok: true, status: row.status, id: row.id }
 }
 
@@ -112,7 +119,7 @@ function patchLocalFetch() {
   return () => { globalThis.fetch = original }
 }
 
-async function makeMp4(audioUrl, log) {
+async function makeMp4(audioUrl, log, platform) {
   const restoreFetch = patchLocalFetch()
   let ffmpeg
   try {
@@ -136,7 +143,7 @@ async function makeMp4(audioUrl, log) {
     )
     const buf = Buffer.from(ffmpeg.FS('readFile', 'out.mp4'))
     if (buf.subarray(4, 8).toString() !== 'ftyp') throw new Error('अमान्य MP4')
-    log(`facebook: MP4 तयार (${Math.round(buf.length / 1024)} KB, ${Math.round((Date.now() - started) / 1000)}s)`)
+    log(`${platform}: MP4 तयार (${Math.round(buf.length / 1024)} KB, ${Math.round((Date.now() - started) / 1000)}s)`)
     return buf
   } finally {
     try { ffmpeg?.exit() } catch { /* ignore */ }
@@ -144,8 +151,8 @@ async function makeMp4(audioUrl, log) {
   }
 }
 
-async function uploadVideo(db, filename, buf) {
-  const r = await fetch(`${db.url}/storage/v1/object/${BUCKET}/${filename}`, {
+async function uploadVideo(db, bucket, filename, buf) {
+  const r = await fetch(`${db.url}/storage/v1/object/${bucket}/${filename}`, {
     method: 'POST',
     headers: {
       apikey: db.key,
@@ -158,21 +165,21 @@ async function uploadVideo(db, filename, buf) {
   })
   const txt = await r.text()
   if (!r.ok) throw new Error(`storage upload: ${r.status} ${txt.slice(0, 160)}`)
-  return `${db.url}/storage/v1/object/public/${BUCKET}/${filename}`
+  return `${db.url}/storage/v1/object/public/${bucket}/${filename}`
 }
 
 /* ---------- Facebook पोस्ट ---------- */
 
-function fbMessage(post, videoUrl) {
+function fbMessage(post, videoUrl, cfg) {
   return [
     post.title,
-    post.description?.replace(/^.*?।\s*/, '') || '',
-    `भिडियो: ${videoUrl}`,
-    'वेलन्युज — नेपाली समाचार, आवाजमा।'
+    post.description || '',
+    videoUrl,
+    String(required(cfg, 'captions.footer'))
   ].filter(Boolean).join('\n')
 }
 
-async function postToFacebook(env, post, videoUrl) {
+async function postToFacebook(env, post, videoUrl, cfg) {
   const { pageId, token } = facebookConfig(env)
   const endpoint = `https://graph.facebook.com/${encodeURIComponent(pageId)}/videos`
   const params = new URLSearchParams({ access_token: token })
@@ -182,7 +189,7 @@ async function postToFacebook(env, post, videoUrl) {
     const r = await fetch(`${endpoint}?${params}`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ file_url: videoUrl, title: post.title, description: fbMessage(post, videoUrl) }),
+      body: JSON.stringify({ file_url: videoUrl, title: post.title, description: fbMessage(post, videoUrl, cfg) }),
       signal: AbortSignal.timeout(45_000)
     })
     const j = await r.json()
@@ -194,7 +201,7 @@ async function postToFacebook(env, post, videoUrl) {
   const form = new FormData()
   form.append('access_token', token)
   form.append('title', post.title)
-  form.append('description', fbMessage(post, videoUrl))
+  form.append('description', fbMessage(post, videoUrl, cfg))
   form.append('file', new Blob([await (await fetch(videoUrl)).arrayBuffer()], { type: 'video/mp4' }), 'wellnews.mp4')
   const r2 = await fetch(endpoint, { method: 'POST', body: form, signal: AbortSignal.timeout(45_000) })
   const j2 = await r2.json()
@@ -205,6 +212,13 @@ async function postToFacebook(env, post, videoUrl) {
 /* ---------- Queue processor ---------- */
 
 export async function processSocialQueue({ env = process.env, limit = 1, log = () => {} } = {}) {
+  const cfg = await socialConfig(env)
+  const platform = String(required(cfg, 'platform'))
+  const bucket = String(required(cfg, 'bucket'))
+  const maxAttempts = Number(required(cfg, 'maxAttempts'))
+  if (!Number.isFinite(maxAttempts) || maxAttempts <= 0) {
+    throw new Error('app_config.social.maxAttempts मान्य हुनुपर्छ')
+  }
   const db = dbConfig(env)
   const fb = facebookConfig(env)
   if (!fb.ready) return { ok: true, skipped: true, reason: 'Facebook token छैन', status: 'blocked' }
@@ -212,9 +226,9 @@ export async function processSocialQueue({ env = process.env, limit = 1, log = (
   const n = Math.max(1, Math.min(3, Number(limit) || 1))
   const query = [
     '?select=*',
-    'platform=eq.facebook',
+    `platform=eq.${platform}`,
     'status=in.(queued,failed)',
-    `attempts=lt.${MAX_ATTEMPTS}`,
+    `attempts=lt.${maxAttempts}`,
     `next_attempt_at=lt.${encodeURIComponent(nowIso())}`,
     `order=created_at.asc&limit=${n}`
   ].join('&')
@@ -227,11 +241,11 @@ export async function processSocialQueue({ env = process.env, limit = 1, log = (
     try {
       if (!post.video_url) {
         if (!post.audio_url) throw new Error('audio_url छैन')
-        const mp4 = await makeMp4(post.audio_url, log)
+        const mp4 = await makeMp4(post.audio_url, log, platform)
         const filename = `video/${post.digest_id || post.id}-${Date.now().toString(36)}.mp4`
-        post.video_url = await uploadVideo(db, filename, mp4)
+        post.video_url = await uploadVideo(db, bucket, filename, mp4)
       }
-      const published = await postToFacebook(env, post, post.video_url)
+      const published = await postToFacebook(env, post, post.video_url, cfg)
       await dbFetch(db, 'social_posts', {
         method: 'PATCH',
         query: `?id=eq.${encodeURIComponent(post.id)}`,
@@ -241,7 +255,7 @@ export async function processSocialQueue({ env = process.env, limit = 1, log = (
         },
         prefer: 'return=minimal'
       })
-      log(`facebook: पोस्ट भयो (${published.mode}, id ${published.id})`)
+      log(`${platform}: पोस्ट भयो (${published.mode}, id ${published.id})`)
       results.push({ ok: true, id: post.id, digest_id: post.digest_id, mode: published.mode, postId: published.id })
     } catch (e) {
       const msg = truncate(e.message || e)
@@ -250,14 +264,14 @@ export async function processSocialQueue({ env = process.env, limit = 1, log = (
         method: 'PATCH',
         query: `?id=eq.${encodeURIComponent(post.id)}`,
         body: {
-          status: attempts >= MAX_ATTEMPTS ? 'failed' : 'queued',
+          status: attempts >= maxAttempts ? 'failed' : 'queued',
           attempts, next_attempt_at: next, last_error: msg,
           // MP4 already uploaded — reuse it on retry instead of regenerating
           ...(post.video_url ? { video_url: post.video_url } : {})
         },
         prefer: 'return=minimal'
       })
-      log(`facebook असफल (${attempts}/${MAX_ATTEMPTS}): ${msg}`)
+      log(`${platform} असफल (${attempts}/${maxAttempts}): ${msg}`)
       results.push({ ok: false, id: post.id, error: msg, attempts })
     }
   }
@@ -265,9 +279,11 @@ export async function processSocialQueue({ env = process.env, limit = 1, log = (
 }
 
 export async function socialStatus({ env = process.env } = {}) {
+  const cfg = await socialConfig(env)
+  const platform = String(required(cfg, 'platform'))
   const db = dbConfig(env)
   const rows = await dbFetch(db, 'social_posts', { query: '?select=status,platform' })
   const counts = { queued: 0, posted: 0, failed: 0, blocked: 0 }
-  for (const r of rows || []) if (r.platform === 'facebook' && counts[r.status] != null) counts[r.status]++
-  return { counts, facebookReady: facebookConfig(env).ready }
+  for (const r of rows || []) if (r.platform === platform && counts[r.status] != null) counts[r.status]++
+  return { counts, platform, facebookReady: facebookConfig(env).ready }
 }

@@ -1,12 +1,34 @@
 /**
- * WellNews — प्रकाशित सामग्री वितरण
- * वेबसाइट पूर्वावलोकन, न्यूजलेटर, RSS निर्यात, सामाजिक साझेदारी
+ * Published-content distribution — website preview, newsletter, RSS export, social sharing.
+ * All brand, domain and UI copy comes from app_config.
  */
 
-import { STAGES, STORIES, FEED, byId, bus } from './data.js'
+import { STORIES, byId, bus, CONFIG } from './data.js'
+import { nepaliDigits, nepaliDateShort } from './nepali-date.js'
 
 const esc = s => String(s ?? '')
   .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
+
+const nested = (obj, key) => String(key || '').split('.').reduce(
+  (v, k) => (v && typeof v === 'object') ? v[k] : undefined,
+  obj
+)
+const asText = v => (typeof v === 'string' || typeof v === 'number') ? String(v) : ''
+const adminText = key => asText(nested(CONFIG.admin, key))
+const siteText = key => asText(nested(CONFIG.site, key))
+
+const brand = () => siteText('brandLatin') || siteText('brand')
+const displayDate = () => nepaliDateShort(new Date())
+const siteBase = () => siteText('siteUrl').replace(/\/+$/, '')
+const storyLink = s => s.url || (siteBase() ? `${siteBase()}/${s.id}` : '')
+
+function slugify(value) {
+  return String(value || '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+}
+const fileSlug = () => adminText('publish.fileSlug') || slugify(brand())
 
 function publishedStories() {
   return STORIES.filter(s => s.st === 5)
@@ -14,27 +36,34 @@ function publishedStories() {
 
 function storyAgent(s) {
   const a = byId[s.a]
-  return a ? a.name : '—'
+  return a ? a.name : ''
 }
 
 function storyExcerpt(s, n = 220) {
   const body = s.body || ''
   const clean = body.replace(/\s+/g, ' ').trim()
   if (clean) return clean.length > n ? clean.slice(0, n) + '…' : clean
-  return `${s.t} — ${s.b} डेस्कबाट प्रकाशित समाचार।`
+  return `${s.t} — ${s.b} ${adminText('publish.publishedFrom')}`.trim()
 }
 
-/* ---------- वेबसाइट पूर्वावलोकन ---------- */
+function wordLabel(s) {
+  if (!s.w) return ''
+  return [nepaliDigits(s.w), adminText('publish.words')].filter(Boolean).join(' ')
+}
+
+/* ---------- website preview ---------- */
 function renderWebsite() {
   const stories = publishedStories()
   if (!stories.length) {
-    return `<div class="pub-empty">अहिलेसम्म कुनै समाचार प्रकाशित भएको छैन। अटो-पाइलट सुरु गर्नुहोस्।</div>`
+    return `<div class="pub-empty">${adminText('publish.noStories')}</div>`
   }
+  const mast = brand()
+  const mastMeta = [siteText('tagline'), displayDate()].filter(Boolean).join(' · ')
   return `
     <div class="pub-website">
       <div class="pub-masthead">
-        <h1>WellNews</h1>
-        <p>नेपाली समाचार एजेन्सी · ${new Date().toLocaleDateString('ne-NP', { year:'numeric', month:'long', day:'numeric' })}</p>
+        <h1>${esc(mast)}</h1>
+        <p>${esc(mastMeta)}</p>
       </div>
       <div class="pub-grid">
         ${stories.map((s, i) => `
@@ -44,12 +73,12 @@ function renderWebsite() {
             <div class="pub-meta">
               <span>${esc(storyAgent(s))}</span>
               <span>·</span>
-              <span>${esc(s.src || 'WellNews')}</span>
-              ${s.w ? `<span>·</span><span>${s.w} शब्द</span>` : ''}
+              <span>${esc(s.src || mast)}</span>
+              ${wordLabel(s) ? `<span>·</span><span>${wordLabel(s)}</span>` : ''}
             </div>
             <p class="pub-excerpt">${esc(storyExcerpt(s))}</p>
-            <div class="pub-full" hidden>${esc(s.body || 'पूरा मस्यौदा उपलब्ध छैन। अटो-पाइलट चलाएर उत्पन्न गर्नुहोस्।')}</div>
-            ${s.url ? `<a class="pub-link" href="${esc(s.url)}" target="_blank" rel="noopener" onclick="event.stopPropagation()">स्रोत →</a>` : ''}
+            <div class="pub-full" hidden>${esc(s.body || adminText('publish.noBody'))}</div>
+            ${s.url ? `<a class="pub-link" href="${esc(s.url)}" target="_blank" rel="noopener" onclick="event.stopPropagation()">${adminText('publish.sourceLink')}</a>` : ''}
           </article>
         `).join('')}
       </div>
@@ -57,37 +86,45 @@ function renderWebsite() {
   `
 }
 
-/* ---------- न्यूजलेटर ---------- */
+/* ---------- newsletter ---------- */
 function buildNewsletterHTML() {
   const stories = publishedStories().slice(0, 8)
-  const date = new Date().toLocaleDateString('ne-NP', { year:'numeric', month:'long', day:'numeric' })
+  const date = displayDate()
+  const brandLatin = brand()
+  const accent = asText(nested(CONFIG.admin, 'colors.accent')) || 'currentColor'
+  const mastMeta = [siteText('tagline'), date].filter(Boolean).join(' · ')
+  const title = [brandLatin, adminText('publish.newsletterTitle')].filter(Boolean).join(' ')
+  const footer = [
+    siteText('brand'), siteText('email'), adminText('publish.generated'),
+    [nepaliDigits(stories.length), adminText('publish.newsletterStories')].filter(Boolean).join(' ')
+  ].filter(Boolean).join(' · ')
   const items = stories.map(s => `
     <tr><td style="padding:14px 0;border-bottom:1px solid #e5e7eb;">
-      <div style="font-size:11px;color:#b91c1c;font-weight:700;letter-spacing:.5px;text-transform:uppercase;margin-bottom:4px;">${esc(s.b)}</div>
+      <div style="font-size:11px;color:${accent};font-weight:700;letter-spacing:.5px;text-transform:uppercase;margin-bottom:4px;">${esc(s.b)}</div>
       <h3 style="margin:0 0 6px;font-size:17px;line-height:1.35;color:#111827;">${esc(s.t)}</h3>
       <p style="margin:0 0 6px;font-size:13.5px;line-height:1.6;color:#374151;">${esc(storyExcerpt(s, 180))}</p>
-      <div style="font-size:11px;color:#6b7280;">${esc(storyAgent(s))}${s.w ? ' · ' + s.w + ' शब्द' : ''}</div>
+      <div style="font-size:11px;color:#6b7280;">${esc(storyAgent(s))}${wordLabel(s) ? ' · ' + esc(wordLabel(s)) : ''}</div>
     </td></tr>
   `).join('')
 
   return `<!DOCTYPE html>
-<html><head><meta charset="utf-8"><title>WellNews न्यूजलेटर</title></head>
+<html><head><meta charset="utf-8"><title>${esc(title)}</title></head>
 <body style="margin:0;padding:0;background:#f3f4f6;font-family:'Noto Sans Devanagari',sans-serif;">
   <table width="100%" cellpadding="0" cellspacing="0" style="background:#f3f4f6;padding:24px 0;">
     <tr><td align="center">
       <table width="600" cellpadding="0" cellspacing="0" style="background:#ffffff;border-radius:12px;overflow:hidden;box-shadow:0 4px 18px rgba(0,0,0,.06);">
-        <tr><td style="background:linear-gradient(135deg,#e0384a,#a51f2f);padding:22px 28px;color:#fff;">
-          <h1 style="margin:0;font-size:26px;font-weight:800;">WellNews</h1>
-          <p style="margin:4px 0 0;font-size:12px;opacity:.85;">नेपाली समाचार एजेन्सी · ${date}</p>
+        <tr><td style="background:${accent};padding:22px 28px;color:#fff;">
+          <h1 style="margin:0;font-size:26px;font-weight:800;">${esc(brandLatin)}</h1>
+          <p style="margin:4px 0 0;font-size:12px;opacity:.85;">${esc(mastMeta)}</p>
         </td></tr>
         <tr><td style="padding:8px 28px 4px;">
-          <p style="margin:0;font-size:13px;color:#6b7280;">आजका प्रमुख समाचारहरू</p>
+          <p style="margin:0;font-size:13px;color:#6b7280;">${adminText('publish.newsletterIntro')}</p>
         </td></tr>
         <tr><td style="padding:0 28px 20px;">
-          <table width="100%" cellpadding="0" cellspacing="0">${items || '<tr><td style="padding:20px 0;color:#9ca3af;">प्रकाशित समाचार छैन।</td></tr>'}</table>
+          <table width="100%" cellpadding="0" cellspacing="0">${items || `<tr><td style="padding:20px 0;color:#9ca3af;">${adminText('publish.noNewsletterStories')}</td></tr>`}</table>
         </td></tr>
         <tr><td style="background:#f9fafb;padding:16px 28px;font-size:11px;color:#9ca3af;text-align:center;">
-          WellNews · स्वतः उत्पन्न · ${stories.length} समाचार
+          ${esc(footer)}
         </td></tr>
       </table>
     </td></tr>
@@ -96,41 +133,45 @@ function buildNewsletterHTML() {
 }
 
 function renderNewsletter() {
-  const html = buildNewsletterHTML()
   return `
     <div class="pub-newsletter">
       <div class="pub-toolbar">
-        <button class="btn primary" id="nlCopy">📋 HTML कपी गर्नुहोस्</button>
-        <button class="btn" id="nlDownload">⬇ .html डाउनलोड</button>
-        <span class="pub-hint">इमेल क्लाइन्ट (Mailchimp, SendGrid, Gmail) मा पेस्ट गर्नुहोस्।</span>
+        <button class="btn primary" id="nlCopy">${adminText('publish.copyHtml')}</button>
+        <button class="btn" id="nlDownload">${adminText('publish.downloadHtml')}</button>
+        <span class="pub-hint">${adminText('publish.copyHint')}</span>
       </div>
-      <div class="pub-preview" id="nlPreview"><iframe id="nlFrame" title="न्यूजलेटर पूर्वावलोकन"></iframe></div>
+      <div class="pub-preview" id="nlPreview"><iframe id="nlFrame" title="${esc(adminText('publish.newsletterPreview'))}"></iframe></div>
     </div>
   `
 }
 
-/* ---------- RSS निर्यात ---------- */
+/* ---------- RSS export ---------- */
 function buildRSS() {
   const stories = publishedStories()
+  const base = siteBase()
   const items = stories.map(s => `
     <item>
       <title>${esc(s.t)}</title>
-      <link>${esc(s.url || 'https://wellnews.example.com/' + s.id)}</link>
+      <link>${esc(storyLink(s))}</link>
       <description>${esc(storyExcerpt(s, 400))}</description>
       <category>${esc(s.b)}</category>
       <author>${esc(storyAgent(s))}</author>
       <guid isPermaLink="false">${esc(s.id)}</guid>
     </item>`).join('')
+  const channelTitle = [brand(), adminText('publish.feedTitle')].filter(Boolean).join(' — ')
+  const channelDescription = [siteText('brand'), adminText('publish.feedDescription')].filter(Boolean).join(' ')
+  const language = adminText('publish.language')
+  const atom = base ? `<atom:link href="${esc(base + '/feed.xml')}" rel="self" type="application/rss+xml"/>` : ''
 
   return `<?xml version="1.0" encoding="UTF-8"?>
 <rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom">
   <channel>
-    <title>WellNews — प्रकाशित समाचार</title>
-    <link>https://wellnews.example.com</link>
-    <description>WellNews एजेन्सीका प्रकाशित समाचारहरू</description>
-    <language>ne</language>
+    <title>${esc(channelTitle)}</title>
+    <link>${esc(base)}</link>
+    <description>${esc(channelDescription)}</description>
+    ${language ? `<language>${esc(language)}</language>` : ''}
     <lastBuildDate>${new Date().toUTCString()}</lastBuildDate>
-    <atom:link href="https://wellnews.example.com/feed.xml" rel="self" type="application/rss+xml"/>
+    ${atom}
     ${items}
   </channel>
 </rss>`
@@ -141,36 +182,40 @@ function renderRSS() {
   return `
     <div class="pub-rss">
       <div class="pub-toolbar">
-        <button class="btn primary" id="rssCopy">📋 XML कपी</button>
-        <button class="btn" id="rssDownload">⬇ feed.xml डाउनलोड</button>
-        <span class="pub-hint">RSS रिडर, एग्रिगेटर, वा वेबसाइटमा थप्नुहोस्।</span>
+        <button class="btn primary" id="rssCopy">${adminText('publish.copyXml')}</button>
+        <button class="btn" id="rssDownload">${adminText('publish.downloadXml')}</button>
+        <span class="pub-hint">${adminText('publish.rssHint')}</span>
       </div>
       <pre class="pub-code">${esc(xml)}</pre>
     </div>
   `
 }
 
-/* ---------- सामाजिक साझेदारी ---------- */
+/* ---------- social sharing ---------- */
 function renderSocial() {
   const stories = publishedStories().slice(0, 6)
   if (!stories.length) {
-    return `<div class="pub-empty">प्रकाशित समाचार छैन।</div>`
+    return `<div class="pub-empty">${adminText('publish.noSocialStories')}</div>`
   }
+  const signature = [adminText('publish.signature'), brand()].filter(Boolean).join(' ')
+  const tweetBase = siteText('shareUrl')
+  const facebookBase = adminText('publish.share.facebookUrl')
+  const whatsappBase = adminText('publish.share.whatsappUrl')
   return `
     <div class="pub-social">
       ${stories.map(s => {
-        const text = `${s.t}\n\n${storyExcerpt(s, 120)}\n\n— WellNews`
+        const text = `${s.t}\n\n${storyExcerpt(s, 120)}\n\n${signature}`
         const encoded = encodeURIComponent(text)
-        const url = encodeURIComponent(s.url || 'https://wellnews.example.com/' + s.id)
+        const url = encodeURIComponent(storyLink(s))
         return `
           <div class="pub-social-card">
             <div class="pub-social-title">${esc(s.t)}</div>
             <div class="pub-social-meta">${esc(s.b)} · ${esc(storyAgent(s))}</div>
             <div class="pub-social-actions">
-              <button class="btn" data-copy="${esc(text)}">📋 टेक्स्ट कपी</button>
-              <a class="btn" href="https://twitter.com/intent/tweet?text=${encoded}&url=${url}" target="_blank" rel="noopener">𝕏 Twitter</a>
-              <a class="btn" href="https://www.facebook.com/sharer/sharer.php?u=${url}" target="_blank" rel="noopener">f Facebook</a>
-              <a class="btn" href="https://wa.me/?text=${encoded}%20${url}" target="_blank" rel="noopener">WhatsApp</a>
+              <button class="btn" data-copy="${esc(text)}">${adminText('publish.copyText')}</button>
+              ${tweetBase ? `<a class="btn" href="${esc(tweetBase + encoded + '&url=' + url)}" target="_blank" rel="noopener">${adminText('publish.share.twitter')}</a>` : ''}
+              ${facebookBase ? `<a class="btn" href="${esc(facebookBase + url)}" target="_blank" rel="noopener">${adminText('publish.share.facebook')}</a>` : ''}
+              ${whatsappBase ? `<a class="btn" href="${esc(whatsappBase + encoded + '%20' + url)}" target="_blank" rel="noopener">${adminText('publish.share.whatsapp')}</a>` : ''}
             </div>
           </div>
         `
@@ -184,10 +229,10 @@ export function renderPublishView() {
   return `
     <div class="publish-wrap">
       <div class="publish-tabs">
-        <button class="news-tab active" data-pubtab="website">🌐 वेबसाइट</button>
-        <button class="news-tab" data-pubtab="newsletter">📧 न्यूजलेटर</button>
-        <button class="news-tab" data-pubtab="rss">📡 RSS फिड</button>
-        <button class="news-tab" data-pubtab="social">🔗 सामाजिक</button>
+        <button class="news-tab active" data-pubtab="website">${adminText('publish.tabs.website')}</button>
+        <button class="news-tab" data-pubtab="newsletter">${adminText('publish.tabs.newsletter')}</button>
+        <button class="news-tab" data-pubtab="rss">${adminText('publish.tabs.rss')}</button>
+        <button class="news-tab" data-pubtab="social">${adminText('publish.tabs.social')}</button>
       </div>
       <div class="publish-content" id="publishContent"></div>
     </div>
@@ -199,6 +244,11 @@ let currentPubTab = 'website'
 export function mountPublishView() {
   const content = document.getElementById('publishContent')
   if (!content) return
+
+  const copied = adminText('publish.copied')
+  const copyHtml = adminText('publish.copyHtml')
+  const copyXml = adminText('publish.copyXml')
+  const copyFailed = adminText('publish.copyFailed')
 
   function renderTab(tab) {
     currentPubTab = tab
@@ -215,44 +265,42 @@ export function mountPublishView() {
           else { full.setAttribute('hidden', ''); if (excerpt) excerpt.removeAttribute('hidden') }
         })
       })
-    }
-    else if (tab === 'newsletter') { content.innerHTML = renderNewsletter(); const f = document.getElementById('nlFrame'); if (f) f.srcdoc = buildNewsletterHTML() }
-    else if (tab === 'rss') content.innerHTML = renderRSS()
+    } else if (tab === 'newsletter') {
+      content.innerHTML = renderNewsletter()
+      const f = document.getElementById('nlFrame')
+      if (f) f.srcdoc = buildNewsletterHTML()
+    } else if (tab === 'rss') content.innerHTML = renderRSS()
     else if (tab === 'social') content.innerHTML = renderSocial()
 
-    // wire newsletter buttons
     const nlCopy = document.getElementById('nlCopy')
     if (nlCopy) nlCopy.addEventListener('click', async () => {
       try {
         await navigator.clipboard.writeText(buildNewsletterHTML())
-        nlCopy.textContent = '✓ कपी भयो'
-        setTimeout(() => nlCopy.textContent = '📋 HTML कपी गर्नुहोस्', 1600)
-      } catch (e) { alert('कपी गर्न सकिएन: ' + e.message) }
+        nlCopy.textContent = copied
+        setTimeout(() => { nlCopy.textContent = copyHtml }, 1600)
+      } catch (e) { alert([copyFailed, e.message].filter(Boolean).join(': ')) }
     })
     const nlDl = document.getElementById('nlDownload')
-    if (nlDl) nlDl.addEventListener('click', () => downloadFile('wellnews-newsletter.html', buildNewsletterHTML(), 'text/html'))
+    if (nlDl) nlDl.addEventListener('click', () => downloadFile(`${fileSlug()}-${adminText('publish.newsletterFile')}.html`, buildNewsletterHTML(), 'text/html'))
 
-    // wire rss buttons
     const rssCopy = document.getElementById('rssCopy')
     if (rssCopy) rssCopy.addEventListener('click', async () => {
       try {
         await navigator.clipboard.writeText(buildRSS())
-        rssCopy.textContent = '✓ कपी भयो'
-        setTimeout(() => rssCopy.textContent = '📋 XML कपी', 1600)
-      } catch (e) { alert('कपी गर्न सकिएन: ' + e.message) }
+        rssCopy.textContent = copied
+        setTimeout(() => { rssCopy.textContent = copyXml }, 1600)
+      } catch (e) { alert([copyFailed, e.message].filter(Boolean).join(': ')) }
     })
     const rssDl = document.getElementById('rssDownload')
-    if (rssDl) rssDl.addEventListener('click', () => downloadFile('wellnews-feed.xml', buildRSS(), 'application/rss+xml'))
+    if (rssDl) rssDl.addEventListener('click', () => downloadFile(`${fileSlug()}-${adminText('publish.feedFile')}.xml`, buildRSS(), 'application/rss+xml'))
 
-    // wire social copy buttons
     content.querySelectorAll('[data-copy]').forEach(btn => {
       btn.addEventListener('click', async () => {
         try {
           await navigator.clipboard.writeText(btn.dataset.copy)
-          const orig = btn.textContent
-          btn.textContent = '✓ कपी भयो'
-          setTimeout(() => btn.textContent = orig, 1600)
-        } catch (e) { alert('कपी गर्न सकिएन') }
+          btn.textContent = copied
+          setTimeout(() => { btn.textContent = adminText('publish.copyText') }, 1600)
+        } catch { alert(copyFailed) }
       })
     })
   }
