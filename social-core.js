@@ -11,6 +11,19 @@ import { getConfigKey, required } from './server-config.js'
 const nowIso = () => new Date().toISOString()
 const truncate = (s, n = 280) => String(s || '').slice(0, n)
 
+/** क्याप्शन सफा गर्छ — हिज्जे सुधार app_config बाट, दोहोरो दण्ड/खाली लाइन हटाउँछ */
+function tidyCaption(value, fixes = {}) {
+  let out = String(value || '').replace(/\r/g, '')
+  for (const [from, to] of Object.entries(fixes || {})) {
+    if (from) out = out.split(from).join(String(to))
+  }
+  return out
+    .replace(/[ \t]+/g, ' ')
+    .replace(/।{2,}/g, '।')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim()
+}
+
 /* ---------- शान्त समय (राति ११:५९ – बिहान ४:००, नेपाली समय) ---------- */
 
 function clockMinutes(value) {
@@ -91,12 +104,14 @@ export async function queueDigestSocial({ env = process.env, digest = {}, log = 
   if (existing?.length) return { skipped: true, reason: 'पहिले नै queue भइसकेको छ', status: existing[0].status }
 
   const headlines = Array.isArray(digest.headlines) ? digest.headlines : []
+  const bullet = String(required(captions, 'bullet'))
+  const fixes = captions.spellingFixes || {}
+  const maxHeadlines = Math.max(1, Number(required(captions, 'maxHeadlines')) || 3)
   const description = [
-    digest.title || String(required(captions, 'defaultTitle')),
-    headlines.slice(0, 3).join('। '),
-    String(required(captions, 'footer')),
+    ...headlines.slice(0, maxHeadlines).map(h => `${bullet} ${tidyCaption(h, fixes)}`),
+    tidyCaption(required(captions, 'footer'), fixes),
     String(required(cfg, 'siteUrl'))
-  ].filter(Boolean).join('। ')
+  ].filter(Boolean).join('\n')
 
   const row = {
     id: `${platform.slice(0, 2)}${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`,
@@ -120,12 +135,17 @@ export async function queueDigestSocial({ env = process.env, digest = {}, log = 
 
 /* ---------- Facebook पोस्ट ---------- */
 
-function fbMessage(post, cfg) {
-  const footer = String(required(cfg, 'captions.footer'))
-  const body = String(post.description || '')
-  const text = [post.title, body].filter(Boolean).join('\n')
-  // queue मा footer पहिले नै छ — दोहोर्याउनुहुँदैन।
-  return footer && !body.includes(footer) ? `${text}\n${footer}` : text
+export function fbMessage(post, cfg) {
+  const fixes = cfg?.captions?.spellingFixes || {}
+  const footer = tidyCaption(required(cfg, 'captions.footer'), fixes)
+  const title = tidyCaption(post.title, fixes)
+  const body = tidyCaption(post.description, fixes)
+
+  // पुराना queue rows मा शीर्षक/footer पहिले नै description भित्र हुन सक्छ — दोहोर्याउँदैनौँ।
+  let text = body
+  if (title && !body.startsWith(title)) text = `${title}\n${body}`
+  if (footer && !text.includes(footer)) text = `${text}\n${footer}`
+  return tidyCaption(text, fixes)
 }
 
 /** सामान्य News Feed पोस्ट — Reels होइन। क्याप्शन/लिङ्क app_config बाट। */

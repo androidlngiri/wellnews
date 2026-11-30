@@ -58,6 +58,7 @@ export default async function handler(req, res) {
     if (req.method === 'GET') {
       let tokenOwner = null
       let current = null
+      let visibility = null
       try {
         const p = await graph('me?fields=id,name', token)
         tokenOwner = { id: p.id, name: p.name, type: String(p.id) === pageId ? 'page' : 'user' }
@@ -72,7 +73,71 @@ export default async function handler(req, res) {
           coverId: c.cover?.id || null
         }
       } catch (e) { current = { error: String(e.message).slice(0, 160) } }
-      return res.status(200).json({ ok: true, mode: 'status', preview, tokenOwner, current })
+
+      // अर्को account बाट पोस्ट नदेखिने समस्या जाँच्न — page/publication/privacy अवस्था।
+      try {
+        const v = await graph(
+          `${pageId}?fields=id,name,is_published,verification_status,fan_count,followers_count,link,username,category`,
+          token
+        )
+        const posts = await graph(
+          `${pageId}/published_posts?fields=id,created_time,is_published,is_hidden,status_type,permalink_url&limit=5`,
+          token
+        )
+        const firstId = posts?.data?.[0]?.id || null
+        const first = firstId
+          ? await graph(`${firstId}?fields=id,privacy,is_published,is_hidden,status_type,created_time,permalink_url`, token)
+          : null
+        let detail = null
+        let detailError = null
+        let feedCheck = null
+        if (firstId) {
+          try {
+            detail = await graph(
+              `${firstId}?fields=id,from,to,privacy,created_time,is_published,is_hidden,status_type,permalink_url`,
+              token
+            )
+          } catch (e) { detailError = String(e.message).slice(0, 200) }
+        }
+        try {
+          const feed = await graph(`${pageId}/feed?fields=id,created_time,message&limit=3`, token)
+          feedCheck = { shown: (feed?.data || []).length, ids: (feed?.data || []).map(p => p.id) }
+        } catch (e) { feedCheck = { error: String(e.message).slice(0, 200) } }
+        visibility = {
+          page: {
+            isPublished: v.is_published,
+            verification: v.verification_status,
+            fans: v.fan_count,
+            followers: v.followers_count,
+            link: v.link,
+            username: v.username || null,
+            category: v.category || null
+          },
+          publishedPosts: {
+            shown: (posts?.data || []).length,
+            items: (posts?.data || []).map(p => ({
+              id: p.id, created: p.created_time, published: p.is_published,
+              hidden: p.is_hidden, status: p.status_type, permalink: p.permalink_url
+            }))
+          },
+          firstPrivacy: first?.privacy || null,
+          firstPostError: first?.error?.message || null,
+          firstDetail: detail ? {
+            from: detail.from || null,
+            to: detail.to || null,
+            privacy: detail.privacy || null,
+            created: detail.created_time || null,
+            published: detail.is_published,
+            hidden: detail.is_hidden,
+            status: detail.status_type,
+            permalink: detail.permalink_url
+          } : null,
+          detailError,
+          feedCheck
+        }
+      } catch (e) { visibility = { error: String(e.message).slice(0, 200) } }
+
+      return res.status(200).json({ ok: true, mode: 'status', preview, tokenOwner, current, visibility })
     }
     if (req.method !== 'POST') {
       return res.status(405).json({ ok: false, error: 'GET वा POST मात्र' })

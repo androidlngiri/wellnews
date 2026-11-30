@@ -245,7 +245,7 @@ export function splitForSpeech(text, max) {
 }
 
 /**
- * पूरो बुलेटिन → एउटा MP3।
+ * पूरा बुलेटिन → एउटा MP3।
  * कन्फिग एकै पटक लोड गरेर सबै खण्डहरूमा पास गर्छौँ।
  */
 export async function synthesizeSpeech({ text, voice, mood, env = process.env, config = null, strictGemini = false } = {}) {
