@@ -149,6 +149,30 @@ function dailyDigestCard(d) {
   `
 }
 
+/** पछिल्लो २४ घण्टाका सबै बुलेटिन — कपी app_config.site.audioLibrary बाट */
+function audioLibraryBlock(digests) {
+  const lib = (typeof SITE.audioLibrary === 'object' && SITE.audioLibrary) ? SITE.audioLibrary : {}
+  const label = key => typeof lib[key] === 'string' || typeof lib[key] === 'number' ? String(lib[key]) : ''
+  const rows = digests.map(d => `
+    <li class="pubsite-library-item">
+      <span class="pubsite-library-kind">${esc(digestLabel(d.kind) || label('title'))}</span>
+      <div class="pubsite-library-main">
+        <b>${esc(d.title || digestLabel(d.kind))}</b>
+        <span>${esc(pubWithAgo({ pub: d.created_at }))} · ${toNepaliDigits(d.headline_count || (d.headlines || []).length)} ${esc(cfg('sections.news'))} · ${fmtTime(d.duration_seconds)}</span>
+      </div>
+      <div class="pubsite-library-actions">
+        <button class="pubsite-digest-play" data-digest="${esc(d.id)}">▶ ${esc(label('listen') || cfg('sections.listen'))}</button>
+        <a class="pubsite-digest-dl" href="${esc(d.audio_url)}" download>↓ ${esc(label('download') || cfg('sections.download'))}</a>
+      </div>
+    </li>`).join('')
+  return `
+    <section class="pubsite-audio-library" id="audioLibrary">
+      <div class="pubsite-daily-head"><h2>${esc(label('title'))}</h2><span>${esc(label('subtitle'))}</span></div>
+      ${rows ? `<ol class="pubsite-library-list">${rows}</ol>` : `<p class="pubsite-library-empty">${esc(label('empty'))}</p>`}
+    </section>
+  `
+}
+
 function fillDigests() {
   const slot = document.getElementById('digestSlot')
   if (!slot) return
@@ -162,6 +186,7 @@ function fillDigests() {
         <div class="pubsite-daily-head"><h2>${esc(cfg('sections.dailyDigest'))}</h2><span>${esc(cfg('sections.dailyDigestSub'))}</span></div>
         <div class="pubsite-digest-grid">${daily.map(dailyDigestCard).join('')}</div>
       </section>` : ''}
+    ${DIGESTS.length ? audioLibraryBlock(DIGESTS) : ''}
   `
   slot.querySelectorAll('[data-digest]').forEach(btn => {
     btn.addEventListener('click', e => {
@@ -174,7 +199,7 @@ function fillDigests() {
 
 async function loadDigests() {
   try {
-    const r = await fetch('/api/digest?limit=12', { cache: 'no-store' })
+    const r = await fetch('/api/digest?library=1&limit=100', { cache: 'no-store' })
     if (!r.ok) throw new Error('digest ' + r.status)
     const j = await r.json()
     DIGESTS = Array.isArray(j.digests) ? j.digests : []
@@ -186,30 +211,17 @@ async function loadDigests() {
   fillDigests()
 }
 
-// ---------- Text-to-Speech (नेपाली neural — Edge TTS via /api/tts) ----------
-let browserVoice = null
-function pickBrowserVoice() {
-  if (!('speechSynthesis' in window)) return null
-  const voices = window.speechSynthesis.getVoices()
-  browserVoice =
-    voices.find(v => /^ne([-_]|$)/i.test(v.lang)) ||
-    voices.find(v => /nepali/i.test(v.name)) ||
-    voices.find(v => /^hi([-_]|$)/i.test(v.lang)) ||
-    null
-  return browserVoice
-}
-if ('speechSynthesis' in window) {
-  pickBrowserVoice()
-  window.speechSynthesis.onvoiceschanged = pickBrowserVoice
-}
+// ---------- Text-to-Speech (Gemini भावनात्मक नेपाली आवाज — /api/tts बाट मात्र) ----------
+// ब्राउजर/Edge आवाज कहिल्यै प्रयोग हुँदैन; quota सकिएमा कन्फिग-आधारित सन्देश देखाइन्छ।
 
 /* Preferences live in app_state (no localStorage). Values read at call time
    because TTS_CONFIG / SITE are filled after module evaluation by loadData(). */
 const voiceIds = () => {
   const v = TTS_CONFIG.voices
   if (Array.isArray(v)) return v.map(x => typeof x === 'string' ? x : x?.id).filter(Boolean)
+  if (v?.gemini) return Object.keys(v.gemini)
   if (v?.edge) return Object.keys(v.edge)
-  return ['female', 'male'] // API identifiers, not visible copy
+  return [] // कुनै आवाज कन्फिग नभए खाली — कडा कोडमा कपी/डेमो छैन
 }
 const voiceLabel = id => cfg(`tts.gender${id.charAt(0).toUpperCase()}${id.slice(1)}`)
 const getMoods = () => {
@@ -269,7 +281,7 @@ const audioCacheKey = (text, voice, mood) => `${voice}|${mood}|${text.slice(0, 4
 let ttsBar = null
 let audioEl = null
 let audioUrl = null
-let ttsMode = null // 'audio' (neural) | 'browser' (fallback)
+let ttsMode = null // 'audio' (Gemini) | 'digest' (पूर्व-निर्मित Gemini MP3)
 
 function ensureTtsBar() {
   if (ttsBar) return ttsBar
@@ -344,15 +356,9 @@ function setBar({ on, title, sub, toggle, badge, progress, time, download }) {
 
 function togglePlayback() {
   const btn = ttsBar?.querySelector('[data-tts="toggle"]')
-  if ((ttsMode === 'audio' || ttsMode === 'digest') && audioEl) {
-    if (audioEl.paused) { audioEl.play().catch(() => {}); if (btn) btn.textContent = '⏸' }
-    else { audioEl.pause(); if (btn) btn.textContent = '▶' }
-    return
-  }
-  if ('speechSynthesis' in window) {
-    if (window.speechSynthesis.paused) { window.speechSynthesis.resume(); if (btn) btn.textContent = '⏸' }
-    else { window.speechSynthesis.pause(); if (btn) btn.textContent = '▶' }
-  }
+  if (!audioEl || (ttsMode !== 'audio' && ttsMode !== 'digest')) return
+  if (audioEl.paused) { audioEl.play().catch(() => {}); if (btn) btn.textContent = '⏸' }
+  else { audioEl.pause(); if (btn) btn.textContent = '▶' }
 }
 
 function skip(seconds) {
@@ -373,10 +379,23 @@ function cycleSpeed() {
   if (btn) btn.textContent = `${toNepaliDigits(String(rate))}×`
 }
 
+/** Gemini उपलब्ध नभए कन्फिग-आधारित सन्देश — कुनै रोबोट/ब्राउजर आवाज छैन */
+function ttsUnavailable(title) {
+  stopTts()
+  setBar({
+    on: true,
+    title: title || cfg('tts.news'),
+    sub: cfg('tts.unavailable') || '',
+    badge: '',
+    progress: 0,
+    time: '— / —',
+    toggle: '▶'
+  })
+}
+
 function stopTts() {
   if (audioEl) { try { audioEl.pause() } catch { /* ignore */ } audioEl = null }
   if (audioUrl) { try { URL.revokeObjectURL(audioUrl) } catch { /* ignore */ } audioUrl = null }
-  if ('speechSynthesis' in window) window.speechSynthesis.cancel()
   ttsMode = null
   closeTranscript()
   if (ttsBar) {
@@ -392,30 +411,6 @@ function stopTts() {
     dl.hidden = true
     dl.removeAttribute('href')
   }
-}
-
-function browserSpeak(text, title) {
-  if (!('speechSynthesis' in window)) {
-    const msg = cfg('tts.browserError')
-    if (msg) alert(msg)
-    return false
-  }
-  window.speechSynthesis.cancel()
-  ttsMode = 'browser'
-  setBar({
-    on: true, title: title || cfg('tts.news'), sub: cfg('tts.fallback'),
-    badge: cfg('tts.fallback'), progress: null, time: '— / —', toggle: '⏸'
-  })
-  const u = new SpeechSynthesisUtterance(text)
-  const v = browserVoice || pickBrowserVoice()
-  if (v) u.voice = v
-  u.lang = v ? v.lang : (TTS_CONFIG.lang || '')
-  u.rate = 0.95
-  u.pitch = 1
-  u.onend = () => { if (ttsMode === 'browser') { ttsMode = null; if (ttsBar) ttsBar.classList.remove('on') } }
-  u.onerror = () => { if (ttsMode === 'browser') { ttsMode = null; if (ttsBar) ttsBar.classList.remove('on') } }
-  window.speechSynthesis.speak(u)
-  return true
 }
 
 // ---------- लिखित पाठ (transcript) ----------
@@ -523,12 +518,12 @@ async function speak(text, title, moodOverride) {
       })
       highlightTranscript(dur ? audioEl.currentTime / dur : 0)
     }
-    audioEl.onerror = () => browserSpeak(text, title)
+    audioEl.onerror = () => ttsUnavailable(title || cfg('tts.news'))
     setBar({ sub: [label, voiceLabelText, cfg('tts.voice')].filter(Boolean).join(' · '), toggle: '⏸' })
     await audioEl.play()
   } catch {
-    // server TTS उपलब्ध भएन → ब्राउजर आवाजमा fallback
-    browserSpeak(text, title)
+    // Gemini उपलब्ध भएन → कन्फिग-आधारित सन्देश; Edge/ब्राउजर आवाज कहिल्यै होइन
+    ttsUnavailable(title || cfg('tts.news'))
   }
 }
 
@@ -565,7 +560,7 @@ async function playDigest(digest) {
   audioEl.onended = () => {
     if (ttsMode === 'digest') { ttsMode = null; setBar({ on: false, toggle: '▶' }) }
   }
-  audioEl.onerror = () => { audioEl = null; browserSpeak(script, digest.title) }
+  audioEl.onerror = () => ttsUnavailable(digest.title || cfg('tts.news'))
   try {
     await audioEl.play()
     setBar({ toggle: '⏸' })
@@ -872,7 +867,6 @@ function renderWelcome(beats = []) {
 
 // ---------- Mount ----------
 export function mountPublicSite() {
-  if ('speechSynthesis' in window) window.speechSynthesis.cancel()
   void ensureTtsPrefs()
 
   // Subscribe

@@ -123,6 +123,108 @@ async function uploadMp3(db, bucket, filename, buf) {
   return `${db.url}/storage/v1/object/public/${bucket}/${filename}`
 }
 
+const authHeader = db => ({ apikey: db.key, authorization: `Bearer ${db.key}` })
+
+/** कुन इन्जिनका अडियो सार्वजनिक गर्ने भन्ने सूची app_config.digest.audioEngines बाट मात्र लिइन्छ */
+function audioEngines(cfg) {
+  const list = required(cfg, 'digest.audioEngines')
+  const engines = [...new Set((Array.isArray(list) ? list : []).map(String).filter(Boolean))]
+  if (!engines.length) throw new Error('app_config.digest.audioEngines खाली हुनुहुँदैन')
+  return engines
+}
+
+/** सार्वजनिक URL बाट storage object निकाल्छ — पुराना MP3 मेटाउन */
+function objectNameFromUrl(url, bucket) {
+  const marker = `/storage/v1/object/public/${bucket}/`
+  const i = String(url || '').indexOf(marker)
+  return i >= 0 ? decodeURIComponent(String(url).slice(i + marker.length).split('?')[0]) : ''
+}
+
+/**
+ * पुराना र गैर-Gemini बुलेटिन + तिनका MP3 हटाउँछ — storage खर्च नियन्त्रण।
+ * सीमा app_config.digest.retentionHours र अनुमति सूची audioEngines बाट मात्र लिइन्छ।
+ */
+export async function pruneDigests({ env = process.env, log = () => {} } = {}) {
+  const cfg = await loadFullConfig(env)
+  const hours = Number(required(cfg, 'digest.retentionHours'))
+  if (!Number.isFinite(hours) || hours <= 0) throw new Error('app_config.digest.retentionHours मान्य हुनुपर्छ')
+  const engines = audioEngines(cfg)
+  const db = dbConfig(env)
+  const bucket = String(required(cfg, 'digest.bucket'))
+  const cutoff = new Date(Date.now() - hours * 3_600_000).toISOString()
+  const cutoffMs = Date.parse(cutoff)
+  const rows = await dbFetch(db, 'audio_digests', {
+    query: '?select=id,audio_url,engine,created_at&order=created_at.asc&limit=500'
+  })
+  const stale = (rows || []).filter(row => {
+    const at = Date.parse(row.created_at || '')
+    const tooOld = Number.isFinite(at) && at < cutoffMs
+    const wrongEngine = !engines.includes(String(row.engine || ''))
+    return tooOld || wrongEngine
+  })
+
+  let removedStale = 0
+  let removedEngine = 0
+  for (const row of stale) {
+    const name = objectNameFromUrl(row.audio_url, bucket)
+    if (name) {
+      try {
+        await fetch(`${db.url}/storage/v1/object/${bucket}/${name}`, {
+          method: 'DELETE',
+          headers: authHeader(db),
+          signal: AbortSignal.timeout(15_000)
+        })
+      } catch (e) {
+        log(`पुरानो MP3 मेटाउन सकिएन: ${String(e.message).slice(0, 80)}`)
+      }
+    }
+    try {
+      await dbFetch(db, 'audio_digests', {
+        method: 'DELETE', query: `?id=eq.${encodeURIComponent(row.id)}`, prefer: 'return=minimal'
+      })
+      if (!engines.includes(String(row.engine || ''))) removedEngine++
+      else removedStale++
+    } catch (e) {
+      log(`पुरानो बुलेटिन मेटाउन सकिएन: ${String(e.message).slice(0, 80)}`)
+    }
+  }
+
+  // /api/tts को साझा क्यास (tts/ फोल्डर) पनि सोही सीमामा सफा गर्छौँ।
+  let prunedCache = 0
+  for (let i = 0; i < 50; i++) {
+    let items = []
+    try {
+      const r = await fetch(`${db.url}/storage/v1/object/list/${bucket}`, {
+        method: 'POST',
+        headers: { ...authHeader(db), 'content-type': 'application/json' },
+        body: JSON.stringify({ prefix: 'tts/', limit: 100, offset: 0, sortBy: { column: 'created_at', order: 'asc' } }),
+        signal: AbortSignal.timeout(15_000)
+      })
+      if (!r.ok) break
+      items = await r.json()
+    } catch { break }
+    if (!Array.isArray(items) || !items.length) break
+    let deleted = 0
+    for (const it of items) {
+      const created = Date.parse(it.created_at || it.updated_at || '')
+      if (!Number.isFinite(created) || created >= cutoffMs) break
+      try {
+        await fetch(`${db.url}/storage/v1/object/${bucket}/tts/${encodeURIComponent(it.name)}`, {
+          method: 'DELETE', headers: authHeader(db), signal: AbortSignal.timeout(15_000)
+        })
+        deleted++
+      } catch { break }
+    }
+    if (!deleted) break
+    prunedCache += deleted
+  }
+  const removed = removedStale + removedEngine
+  if (removed || prunedCache) {
+    log(`भण्डारण सफा: ${removedStale} पुरानो, ${removedEngine} गैर-Gemini बुलेटिन, ${prunedCache} आवाज क्यास हटाइयो`)
+  }
+  return { removed, removedStale, removedEngine, prunedCache, hours, cutoff, engines }
+}
+
 /**
  * नयाँ बुलेटिन बनाउँछ र प्रकाशित गर्छ।
  * @returns {{ok:boolean, skipped?:boolean, reason?:string, id?:string, audioUrl?:string}}
@@ -169,6 +271,10 @@ export async function generateDigest({ env = process.env, kind = 'fatafat', forc
   // एउटै कन्फिग सबै खण्डहरूमा पास गर्छौँ — प्रति-खण्ड DB कल हुँदैन।
   // strict Gemini: quota सकिएमा Edge audio कहिल्यै प्रकाशित/queue हुँदैन।
   const audio = await synthesizeSpeech({ text: script, voice, mood, env, config: tts, strictGemini })
+  const engines = audioEngines(cfg)
+  if (!audio.engines?.length || !audio.engines.every(e => engines.includes(String(e)))) {
+    throw new Error(`अनुमतिबाहिरको अडियो इन्जिन: ${audio.engines?.join(',') || 'अज्ञात'}`)
+  }
   log(`${kind}: अडियो तयार (${audio.durationSeconds} सेकेन्ड, ${audio.engines.join(' + ')}, ${audio.chunks} खण्ड)`)
 
   const bucket = required(cfg, 'digest.bucket')
@@ -200,6 +306,10 @@ export async function generateDigest({ env = process.env, kind = 'fatafat', forc
   await dbFetch(db, 'audio_digests', { method: 'POST', body: row, prefer: 'return=minimal' })
   log(`${kind}: प्रकाशित ✓`)
 
+  try { await pruneDigests({ env, log }) } catch (e) {
+    log(`भण्डारण सफा असफल (प्रकाशनलाई असर गर्दैन): ${String(e.message).slice(0, 80)}`)
+  }
+
   try {
     await queueDigestSocial({ env, digest: row, log })
   } catch (e) {
@@ -213,13 +323,19 @@ export async function generateDigest({ env = process.env, kind = 'fatafat', forc
   }
 }
 
-export async function listDigests({ env = process.env, kind = null, limit = 12 } = {}) {
+export async function listDigests({ env = process.env, kind = null, limit = 12, hours = null } = {}) {
   const cfg = await loadFullConfig(env)
   const db = dbConfig(env)
-  const n = Math.max(1, Math.min(30, Number(limit) || 12))
+  const n = Math.max(1, Math.min(100, Number(limit) || 12))
   const parts = ['?select=id,kind,title,script,audio_url,duration_seconds,headlines,headline_count,engine,slot,created_at']
   const kinds = required(cfg, 'digest.kinds')
+  const engines = audioEngines(cfg)
+  parts.push(`engine=in.(${engines.map(encodeURIComponent).join(',')})`)
   if (kinds.includes(kind)) parts.push(`kind=eq.${kind}`)
+  if (Number.isFinite(Number(hours)) && Number(hours) > 0) {
+    const since = new Date(Date.now() - Number(hours) * 3_600_000).toISOString()
+    parts.push(`created_at=gt.${encodeURIComponent(since)}`)
+  }
   parts.push(`order=created_at.desc&limit=${n}`)
   const rows = await dbFetch(db, 'audio_digests', { query: parts.join('&') })
   return rows || []

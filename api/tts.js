@@ -1,6 +1,9 @@
-// WellNews TTS — भावनात्मक नेपाली आवाज (सबै कन्फिग Supabase app_config.tts बाट)
+// WellNews TTS — सबै अडियो Gemini बाट मात्र (कन्फिग Supabase app_config.tts बाट)
+// Edge/browser आवाज कहिल्यै प्रयोग हुँदैन; quota सकिएमा अडियो फिर्ता गरिँदैन।
+import { createHash } from 'node:crypto'
 import { loadTtsConfig, synthesize, toMp3 } from '../tts-core.js'
-import { required } from '../server-config.js'
+import { getConfigKey, required } from '../server-config.js'
+import { dbConfig } from '../server-db.js'
 
 // serverless instances टिक्दैनन् — तर एउटै instance भित्र repeat call बचाउँछ
 const cache = new Map()
@@ -14,7 +17,10 @@ function cacheKey(...parts) {
 }
 
 async function ttsState(env) {
-  const cfg = await loadTtsConfig(env)
+  const [cfg, digest] = await Promise.all([
+    loadTtsConfig(env),
+    getConfigKey(env, 'digest')
+  ])
   const model = String(required(cfg, 'model'))
   const models = [...new Set(required(cfg, 'models').map(String))]
   if (!models.length) throw new Error('app_config.tts.models खाली हुनुहुँदैन')
@@ -27,12 +33,56 @@ async function ttsState(env) {
   if (!Number.isFinite(maxChars) || maxChars <= 0 || !Number.isFinite(mp3Bitrate) || mp3Bitrate <= 0) {
     throw new Error('app_config.tts.maxChars/mp3Bitrate मान्य हुनुपर्छ')
   }
-  return { cfg, model, models, voices, moods, maxChars, mp3Bitrate, defaultVoice, defaultMood }
+  const strict = cfg.requireGeminiForAllAudio === true || cfg.requireGeminiForDigest === true
+  return {
+    cfg, digest, model, models, voices, moods, maxChars, mp3Bitrate,
+    defaultVoice, defaultMood, strict,
+    bucket: String(required(digest, 'bucket'))
+  }
+}
+
+function authHeaders(db) {
+  return { apikey: db.key, authorization: `Bearer ${db.key}` }
+}
+
+/** Supabase storage मा पहिले नै भएको Gemini MP3 फिर्ता गर्छ (serverlessहरू बीच साझा क्यास) */
+async function cachedAudio(db, bucket, name) {
+  try {
+    const head = await fetch(`${db.url}/storage/v1/object/${bucket}/${name}`, {
+      method: 'HEAD', headers: authHeaders(db), signal: AbortSignal.timeout(8_000)
+    })
+    if (!head.ok) return null
+    const r = await fetch(`${db.url}/storage/v1/object/public/${bucket}/${name}`, {
+      signal: AbortSignal.timeout(15_000)
+    })
+    if (!r.ok) return null
+    return Buffer.from(await r.arrayBuffer())
+  } catch { return null }
+}
+
+async function saveAudio(db, bucket, name, buf) {
+  try {
+    const r = await fetch(`${db.url}/storage/v1/object/${bucket}/${name}`, {
+      method: 'POST',
+      headers: { ...authHeaders(db), 'content-type': 'audio/mpeg', 'x-upsert': 'true' },
+      body: buf,
+      signal: AbortSignal.timeout(25_000)
+    })
+    if (!r.ok) console.warn('[tts] storage cache upload skipped:', r.status)
+  } catch (e) {
+    console.warn('[tts] storage cache upload failed:', String(e.message).slice(0, 80))
+  }
+}
+
+function send(res, buf, engine, cached = false) {
+  res.setHeader('content-type', 'audio/mpeg')
+  res.setHeader('X-TTS-Engine', cached ? `${engine}-cache` : engine)
+  res.setHeader('Cache-Control', 'public, max-age=86400')
+  return res.status(200).send(buf)
 }
 
 export default async function handler(req, res) {
   const env = process.env
-  res.setHeader('content-type', 'application/json')
 
   let state
   try {
@@ -48,10 +98,8 @@ export default async function handler(req, res) {
       lang: state.cfg.lang || '',
       model: state.model,
       models: state.models,
-      engines: {
-        gemini: state.models,
-        edge: Object.values(state.voices.edge || {})
-      },
+      engines: { gemini: state.models },
+      strictGemini: state.strict,
       voices: state.voices,
       moods: state.moods,
       speeds: state.cfg.speeds || [],
@@ -74,43 +122,44 @@ export default async function handler(req, res) {
   if (!text) return res.status(400).json({ error: 'text required' })
   const voice = body.voice || state.defaultVoice
   const mood = body.mood || state.defaultMood
-  if (!(state.voices.gemini?.[voice] || state.voices.edge?.[voice])) {
+  if (!state.voices.gemini?.[voice]) {
     return res.status(400).json({ error: `अमान्य voice: ${voice}` })
   }
   if (!state.moods[mood]) return res.status(400).json({ error: `अमान्य mood: ${mood}` })
 
   const limited = text.slice(0, state.maxChars)
-  const key = cacheKey(limited, voice, mood, state.models.join(','))
+  const modelsText = state.models.join(',')
+  const key = cacheKey(limited, voice, mood, modelsText)
   const hit = cache.get(key)
-  if (hit && Date.now() - hit.at < CACHE_TTL) {
-    res.setHeader('content-type', hit.mime)
-    res.setHeader('X-TTS-Engine', hit.engine + '-cache')
-    res.setHeader('Cache-Control', 'public, max-age=86400')
-    return res.status(200).send(hit.buf)
+  if (hit && Date.now() - hit.at < CACHE_TTL) return send(res, hit.buf, hit.engine, true)
+
+  const name = `tts/${createHash('sha256').update([limited, voice, mood, modelsText].join('|')).digest('hex')}.mp3`
+  const db = dbConfig(env)
+  const stored = await cachedAudio(db, state.bucket, name)
+  if (stored && stored.length) {
+    cache.set(key, { buf: stored, engine: 'gemini', at: Date.now() })
+    return send(res, stored, 'gemini', true)
   }
 
   let audio
   try {
-    const synthesized = await synthesize(limited, voice, mood, env, state.cfg)
-    // Gemini WAV लाई config bitrate मा MP3 बनाउँछौँ; Edge MP3 जस्ताको तस्तै फिर्ता।
+    const synthesized = await synthesize(limited, voice, mood, env, state.cfg, { strictGemini: state.strict })
     const mp3 = synthesized.mime !== 'audio/mpeg'
       ? toMp3(synthesized.buf, synthesized.mime, state.mp3Bitrate)
       : synthesized
     audio = { ...synthesized, ...mp3, mime: 'audio/mpeg' }
   } catch (e) {
+    // Edge/browser fallback छैन — quota सकिएमा क्लाइएन्टले कन्फिग-आधारित सन्देश देखाउँछ।
     return res.status(502).json({ error: String(e.message || e).slice(0, 300) })
   }
 
-  const result = { buf: audio.buf, mime: 'audio/mpeg', engine: audio.engine, at: Date.now() }
-  cache.set(key, result)
+  cache.set(key, { buf: audio.buf, engine: audio.engine, at: Date.now() })
   if (cache.size > 60) {
     const oldest = [...cache.entries()].sort((a, b) => a[1].at - b[1].at)[0]
     if (oldest) cache.delete(oldest[0])
   }
-  res.setHeader('content-type', result.mime)
-  res.setHeader('X-TTS-Engine', result.engine)
-  res.setHeader('Cache-Control', 'public, max-age=86400')
-  return res.status(200).send(result.buf)
+  await saveAudio(db, state.bucket, name, audio.buf)
+  return send(res, audio.buf, audio.engine)
 }
 
 export const config = { maxDuration: 60 }

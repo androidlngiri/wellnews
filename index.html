@@ -516,6 +516,20 @@ nav{display:flex;flex-direction:column;gap:2px;margin-top:2px}
 .pubsite-digest-play,.pubsite-digest-dl{padding:8px 14px;border-radius:8px;border:1px solid var(--p-line-2);background:#fff;color:var(--p-accent);font-size:14px;font-weight:600;text-decoration:none;cursor:pointer;font-family:var(--p-sans)}
 .pubsite-digest-play{background:var(--p-accent);border-color:var(--p-accent);color:#fff}
 
+/* अडियो लाइब्रेरी (गत २४ घण्टा) */
+.pubsite-audio-library{margin:6px 0 32px}
+.pubsite-audio-library .pubsite-daily-head{margin-bottom:12px}
+.pubsite-library-list{list-style:none;margin:0;padding:0;background:var(--p-surface);border:1px solid var(--p-line);border-radius:12px;overflow:hidden}
+.pubsite-library-item{display:flex;align-items:center;gap:14px;padding:14px 18px;border-bottom:1px solid var(--p-line)}
+.pubsite-library-item:last-child{border-bottom:0}
+.pubsite-library-item:hover{background:#fcfaf6}
+.pubsite-library-kind{flex:none;font-size:12px;font-weight:700;color:var(--p-accent);background:var(--p-accent-soft);border-radius:999px;padding:4px 10px;white-space:nowrap}
+.pubsite-library-main{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px}
+.pubsite-library-main b{font-family:var(--p-serif);font-size:16px;color:var(--p-ink);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.pubsite-library-main span{font-size:12.5px;color:var(--p-muted)}
+.pubsite-library-actions{display:flex;gap:8px;flex:none;flex-wrap:wrap}
+.pubsite-library-empty{background:var(--p-surface);border:1px solid var(--p-line);border-radius:12px;padding:22px;margin:0;color:var(--p-muted);font-size:15px}
+
 @media (max-width:980px){
   .pubsite-hero{grid-template-columns:1fr;gap:28px}
   .pubsite-footer-inner{grid-template-columns:1fr 1fr}
@@ -544,6 +558,8 @@ nav{display:flex;flex-direction:column;gap:2px;margin-top:2px}
   .pubsite-fatafat-list{grid-template-columns:1fr}
   .pubsite-digest-card{padding:16px;gap:12px}
   .pubsite-daily-head{flex-direction:column;gap:4px}
+  .pubsite-library-item{align-items:flex-start;flex-wrap:wrap;gap:8px 12px;padding:13px 14px}
+  .pubsite-library-actions{width:100%;padding-left:0}
 }
 
 

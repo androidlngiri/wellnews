@@ -1,7 +1,8 @@
 /**
  * WellNews — साझा TTS इन्जिन (server-side)
- * Gemini TTS (भावनात्मक नेपाली) → Microsoft Edge neural (केवल UI preview fallback)
- * प्रकाशित बुलेटिनका लागि app_config.tts.requireGeminiForDigest ले Gemini मात्र अनिवार्य गर्छ।
+ * Gemini TTS (भावनात्मक नेपाली) नै सार्वजनिक बाटोहरूको लागि प्रयोग हुन्छ।
+ * Edge केवल पुरानो डेटा/आन्तरिक प्रयोगका लागि कोडमा रहन्छ; प्रकाशन/वेब प्लेयरमा कहिल्यै झर्दैन।
+ * app_config.tts.requireGeminiForDigest र requireGeminiForAllAudio ले Gemini मात्र अनिवार्य गर्छन्।
  * मोडेल सूची, आवाज, भावना, अक्षरसीमा र bitrate सबै Supabase app_config.tts बाट।
  */
 import pkg from 'msedge-tts'

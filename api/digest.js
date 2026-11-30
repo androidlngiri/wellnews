@@ -1,8 +1,9 @@
 // WellNews — अडियो बुलेटिन एन्डपोइن्ट (Vercel serverless)
 // GET  /api/digest?kind=fatafat&limit=12  → सार्वजनिक सूची
 // POST /api/digest { kind, force }        → cron/एडमिनद्वारा नयाँ बुलेटिन
-import { generateDigest, listDigests } from '../digest-core.js'
+import { generateDigest, listDigests, pruneDigests } from '../digest-core.js'
 import { authorised } from '../server-auth.js'
+import { loadFullConfig, required } from '../server-config.js'
 
 function queryParam(req, name, fallback = '') {
   if (req.query?.[name] != null) return String(req.query[name])
@@ -20,8 +21,14 @@ export default async function handler(req, res) {
     try {
       const kind = queryParam(req, 'kind', '') || null
       const limit = queryParam(req, 'limit', '12')
-      const digests = await listDigests({ env, kind, limit })
-      return res.status(200).json({ ok: true, digests, kind, at: new Date().toISOString() })
+      let hours = Number(queryParam(req, 'hours', ''))
+      if (!Number.isFinite(hours) || hours <= 0) hours = null
+      if (hours) hours = Math.min(hours, 24 * 30)
+      if (queryParam(req, 'library', '') === '1' && !hours) {
+        hours = Number(required(await loadFullConfig(env), 'digest.libraryHours'))
+      }
+      const digests = await listDigests({ env, kind, limit, hours })
+      return res.status(200).json({ ok: true, digests, kind, hours, at: new Date().toISOString() })
     } catch (e) {
       return res.status(200).json({ ok: false, digests: [], error: String(e.message || e).slice(0, 200) })
     }
@@ -35,6 +42,15 @@ export default async function handler(req, res) {
     body = typeof req.body === 'string' ? JSON.parse(req.body || '{}') : (req.body || {})
   } catch (e) {
     return res.status(400).json({ error: 'bad json: ' + e.message })
+  }
+
+  if (body.prune === true) {
+    try {
+      const result = await pruneDigests({ env, log: msg => { console.log('[digest]', msg) } })
+      return res.status(200).json({ ok: true, prune: result, at: new Date().toISOString() })
+    } catch (e) {
+      return res.status(502).json({ ok: false, error: String(e.message || e).slice(0, 300) })
+    }
   }
 
   const kind = ['fatafat', 'morning', 'evening'].includes(body.kind) ? body.kind : 'fatafat'
