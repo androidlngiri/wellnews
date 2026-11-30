@@ -10,6 +10,7 @@ import { dbConfig, dbFetch } from './server-db.js'
 import { getConfigKey, required } from './server-config.js'
 
 export const GRAPH = 'https://graph.facebook.com/v27.0'
+export const DIALOG = 'https://www.facebook.com/v27.0/dialog/oauth'
 const TOKEN_KEY = 'facebookOauthTokens'
 const STATE_TTL_MS = 10 * 60_000
 
@@ -28,13 +29,15 @@ export async function oauthSettings(env = process.env) {
   const redirectUri = String(env.FB_OAUTH_REDIRECT_URI || `${siteUrl}${callbackPath}`).trim()
   const scopes = Array.isArray(fb.scopes) ? fb.scopes.map(String).filter(Boolean) : []
   const pageId = String(env.FB_PAGE_ID || fb.pageId || '').trim()
+  const configId = String(fb.configId || '').trim()
   if (!appId || !appSecret) throw new Error('FB_APP_ID / FB_APP_SECRET सेट गरिएको छैन')
   if (!redirectUri) throw new Error('Facebook OAuth redirect URL सेट गरिएको छैन')
-  if (!scopes.length) throw new Error('app_config.facebookOauth.scopes खाली छ')
+  if (!configId && !scopes.length) throw new Error('app_config.facebookOauth.configId / scopes खाली छ')
   return {
-    appId, appSecret, redirectUri, scopes, pageId,
+    appId, appSecret, redirectUri, scopes, pageId, configId,
     ui: fb.ui || {}, callback: fb.callback || {},
-    authType: String(fb.authType || 'rerequest')
+    authType: String(fb.authType || ''),
+    sendScope: fb.sendScope === true
   }
 }
 
@@ -188,11 +191,14 @@ export function authorizeUrl(settings, state) {
     client_id: settings.appId,
     redirect_uri: settings.redirectUri,
     state,
-    scope: settings.scopes.join(','),
-    response_type: 'code',
-    auth_type: settings.authType
+    response_type: 'code'
   })
-  return `${GRAPH}/oauth?${params.toString()}`
+  // Facebook Login for Business मा config_id ले scope लाई प्रतिस्थापन गर्छ;
+  // scope केवल पुरानो consumer Login फलोका लागि config-driven रूपमा पठाइन्छ।
+  if (settings.configId) params.set('config_id', settings.configId)
+  else if (settings.sendScope) params.set('scope', settings.scopes.join(','))
+  if (settings.authType) params.set('auth_type', settings.authType)
+  return `${DIALOG}?${params.toString()}`
 }
 
 export function escapeHtml(value) {

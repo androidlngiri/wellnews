@@ -6,6 +6,7 @@ values (
   'facebookOauth',
   '{
     "appId": "1414555710489181",
+    "configId": "1125503703642407",
     "pageId": "1450853204784370",
     "callbackPath": "/api/facebook/oauth/callback",
     "scopes": [
@@ -48,3 +49,10 @@ set value = jsonb_set(
   '{viewTitles,facebook}', '"फेसबुक जडान"', true
 )
 where key = 'admin';
+
+-- Encrypted token record is server-only: block all public/authenticated SELECTs.
+drop policy if exists "Public read app_config" on public.app_config;
+create policy "Public read app_config"
+  on public.app_config for select
+  to anon, authenticated
+  using (key <> 'facebookOauthTokens');
