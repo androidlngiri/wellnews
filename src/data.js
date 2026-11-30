@@ -25,6 +25,7 @@ export const CONFIG = {}
 export const SITE = {}
 export const DIGEST_LABELS = {}
 export const TTS_CONFIG = {}
+export const LEGAL = {}
 export const CHARTS = { views: 0, unique: 0 }
 export let FRONT = null
 
@@ -148,6 +149,8 @@ export async function loadData() {
   Object.assign(SITE, CONFIG.site || {})
   Object.assign(DIGEST_LABELS, CONFIG.digestLabels || {})
   Object.assign(TTS_CONFIG, CONFIG.tts || {})
+  for (const k of Object.keys(LEGAL)) delete LEGAL[k]
+  Object.assign(LEGAL, CONFIG.legal || {})
   Object.assign(CHARTS, CONFIG.charts || {})
 
   console.log('WellNews: Supabase बाट डेटा लोड भयो')

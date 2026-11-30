@@ -20,6 +20,14 @@ async function boot() {
 
   const path = window.location.pathname
   const isAdminRoute = path.startsWith('/admin')
+  const isLegalRoute = path === '/privacy' || path === '/data-deletion'
+
+  if (isLegalRoute) {
+    const { renderLegalPage, mountLegalPage } = await import('./legal.js')
+    document.body.innerHTML = renderLegalPage(path)
+    mountLegalPage(path)
+    return
+  }
 
   if (isAdminRoute) {
     // Admin dashboard — requires auth

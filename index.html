@@ -708,6 +708,22 @@ nav{display:flex;flex-direction:column;gap:2px;margin-top:2px}
   .news-item{grid-template-columns:1fr}
   .news-img{width:100%;height:140px}
 }
+
+/* ---------- कानूनी पृष्ठ (गोपनीयता / डेटा मेटाउने) ---------- */
+.legal-page{max-width:900px;margin:0 auto;padding:46px 22px 90px;color:var(--txt);font-size:18px;line-height:1.9}
+.legal-card{background:linear-gradient(180deg,rgba(20,27,36,.96),rgba(12,16,22,.96));border:1px solid var(--line);border-radius:18px;padding:34px 38px 40px;box-shadow:0 24px 70px -40px rgba(0,0,0,.9)}
+.legal-top{display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap;margin-bottom:22px}
+.legal-back,.legal-contact a{color:var(--gold);text-decoration:none;font-weight:600}
+.legal-back:hover,.legal-contact a:hover{text-decoration:underline}
+.legal-updated{font-size:15px;color:var(--dim-2)}
+.legal-card h1{font-family:var(--serif);font-size:36px;line-height:1.25;margin-bottom:18px;letter-spacing:-.3px}
+.legal-card h2{font-family:var(--serif);font-size:23px;line-height:1.4;margin:30px 0 10px;color:#fff}
+.legal-card p{margin:0 0 14px;color:var(--dim)}
+.legal-intro{font-size:19px;color:var(--txt) !important}
+.legal-section{border-top:1px solid var(--line);padding-top:6px;margin-top:22px}
+.legal-empty,.legal-updated{font-size:16px}
+.legal-contact{margin-top:30px;padding-top:18px;border-top:1px solid var(--line);font-size:17px}
+@media (max-width:640px){.legal-card{padding:24px 20px 30px}.legal-card h1{font-size:29px}.legal-card h2{font-size:21px}}
 </style>
 <script>
   (function() {
