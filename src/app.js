@@ -5,6 +5,7 @@ import { mountNewsPanel } from './newsPanel.js'
 import { generateDraft } from './llm.js'
 import { togglePilot, pilotTick, pilotState, clearPilotLog, initPilot } from './autopilot.js'
 import { renderPublishView, mountPublishView } from './publish.js'
+import { renderFacebookView, mountFacebookView } from './facebook.js'
 import { getUser, hasSupabase, initAuthUI } from './auth.js'
 import { supabase } from './supabase.js'
 import { nepaliDigits, nepaliDateFull, nepaliDateShort, nepaliClock } from './nepali-date.js'
@@ -696,7 +697,8 @@ const renderers = {
   finance: renderFinance,
   board: renderBoard,
   news: renderNewsView,
-  publish: renderPublishView
+  publish: renderPublishView,
+  facebook: renderFacebookView
 }
 
 const afterRender = {
@@ -739,7 +741,8 @@ const afterRender = {
     const mount = document.getElementById('newsMount')
     if (mount) mountNewsPanel(mount)
   },
-  publish: () => { mountPublishView() }
+  publish: () => { mountPublishView() },
+  facebook: () => { mountFacebookView() }
 }
 
 function switchView(v) {
@@ -836,7 +839,7 @@ function startAdminShell() {
 
   document.addEventListener('keydown', e => {
     if (e.target.tagName === 'INPUT') return
-    const map = { '1': 'overview', '2': 'org', '3': 'roster', '4': 'pipeline', '5': 'desks', '6': 'finance', '7': 'board', '8': 'news', '9': 'publish' }
+    const map = { '1': 'overview', '2': 'org', '3': 'roster', '4': 'pipeline', '5': 'desks', '6': 'finance', '7': 'board', '8': 'news', '9': 'publish', '0': 'facebook' }
     if (map[e.key]) switchView(map[e.key])
     if (e.key === 'Escape') closeDrawer()
   })

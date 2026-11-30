@@ -7,6 +7,7 @@
  */
 import { dbConfig, dbFetch } from './pipeline-core.js'
 import { getConfigKey, required } from './server-config.js'
+import { readTokenRecord } from './server-facebook-oauth.js'
 
 const nowIso = () => new Date().toISOString()
 const truncate = (s, n = 280) => String(s || '').slice(0, n)
@@ -82,11 +83,18 @@ function socialConfig(env) {
   return getConfigKey(env, 'social')
 }
 
-function facebookConfig(env) {
-  const pageId = String(env.FB_PAGE_ID || '').trim()
-  // FB_PAGE_METADATA_TOKEN ले नयाँ (valid) page token प्रयोग गर्छ; पुरानो FB_PAGE_ACCESS_TOKEN expire हुन सक्छ।
-  const token = String(env.FB_PAGE_METADATA_TOKEN || env.FB_PAGE_ACCESS_TOKEN || '').trim()
-  return { pageId, token, ready: Boolean(pageId && token) }
+/** OAuth बाट सुरक्षित रूपमा सञ्चित टोकनलाई प्राथमिकता दिन्छ; env टोकन पुराना installations का लागि fallback हुन्। */
+async function facebookConfig(env) {
+  let stored = null
+  try { stored = await readTokenRecord(env) } catch { /* env fallback */ }
+  const pageId = String(stored?.pageId || env.FB_PAGE_ID || '').trim()
+  const token = String(
+    stored?.pageToken || env.FB_PAGE_METADATA_TOKEN || env.FB_PAGE_ACCESS_TOKEN || ''
+  ).trim()
+  return {
+    pageId, token, ready: Boolean(pageId && token),
+    source: stored ? 'facebook-oauth' : (env.FB_PAGE_METADATA_TOKEN ? 'env-metadata-token' : 'env-access-token')
+  }
 }
 
 /** डाइजेस्ट प्रकाशित भएपछि队列 मा हाल्छ — facebook नभए पनि blocked रेकर्ड राख्छ */
@@ -96,7 +104,7 @@ export async function queueDigestSocial({ env = process.env, digest = {}, log = 
   const platform = String(required(cfg, 'platform'))
   const captions = required(cfg, 'captions')
   const db = dbConfig(env)
-  const fb = facebookConfig(env)
+  const fb = await facebookConfig(env)
 
   const existing = await dbFetch(db, 'social_posts', {
     query: `?select=id,status&digest_id=eq.${encodeURIComponent(digest.id)}&platform=eq.${platform}&limit=1`
@@ -150,7 +158,7 @@ export function fbMessage(post, cfg) {
 
 /** सामान्य News Feed पोस्ट — Reels होइन। क्याप्शन/लिङ्क app_config बाट। */
 async function postToFacebook(env, post, cfg) {
-  const { pageId, token } = facebookConfig(env)
+  const { pageId, token } = await facebookConfig(env)
   const site = String(required(cfg, 'siteUrl'))
 
   // picture/name/description params चाहिँ domain ownership चाहिन्छ — केवल link + message पठाउँछौँ।
@@ -179,7 +187,7 @@ export async function processSocialQueue({ env = process.env, limit = 1, log = (
     throw new Error('app_config.social.maxAttempts मान्य हुनुपर्छ')
   }
   const db = dbConfig(env)
-  const fb = facebookConfig(env)
+  const fb = await facebookConfig(env)
   if (!fb.ready) return { ok: true, skipped: true, reason: 'Facebook token छैन', status: 'blocked' }
 
   const quiet = quietWindow(cfg)
@@ -258,7 +266,7 @@ export async function socialStatus({ env = process.env } = {}) {
   const counts = { queued: 0, posted: 0, failed: 0, blocked: 0 }
   for (const r of rows || []) if (r.platform === platform && counts[r.status] != null) counts[r.status]++
   return {
-    counts, platform, facebookReady: facebookConfig(env).ready,
+    counts, platform, facebookReady: (await facebookConfig(env)).ready,
     quietHours: { ...quiet, breaking, blocked: quiet.active && !breaking }
   }
 }

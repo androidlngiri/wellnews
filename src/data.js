@@ -49,6 +49,15 @@ async function fetchTable(table) {
 
 const byDateDesc = (a, b, key) => String(b[key] || '').localeCompare(String(a[key] || ''))
 
+/** सार्वजनिक कन्फिग मात्र ल्याउँछ — encrypted Facebook token record ब्राउजरमा पठाइँदैन। */
+async function fetchConfig() {
+  if (!hasSupabase) return []
+  const { data, error } = await supabase.from('app_config')
+    .select('*').neq('key', 'facebookOauthTokens')
+  if (error) { console.warn('WellNews: app_config load failed:', error.message); return [] }
+  return data || []
+}
+
 export async function loadData() {
   if (!hasSupabase) {
     console.warn('WellNews: Supabase configured छैन — खाली डेटामा चलिरहेको छ')
@@ -64,7 +73,7 @@ export async function loadData() {
     fetchTable('agents'), fetchTable('departments'), fetchTable('feeds'),
     fetchTable('categories'), fetchTable('source_colors'), fetchTable('beat_rules'),
     fetchTable('beat_agents'), fetchTable('trend_months'), fetchTable('expenses'),
-    fetchTable('front_page'), fetchTable('app_config')
+    fetchTable('front_page'), fetchConfig()
   ])
 
   STORIES.length = 0
