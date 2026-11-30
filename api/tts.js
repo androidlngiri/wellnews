@@ -1,7 +1,7 @@
 // WellNews TTS — सबै अडियो Gemini बाट मात्र (कन्फिग Supabase app_config.tts बाट)
 // Edge/browser आवाज कहिल्यै प्रयोग हुँदैन; quota सकिएमा अडियो फिर्ता गरिँदैन।
 import { createHash } from 'node:crypto'
-import { loadTtsConfig, synthesize, toMp3 } from '../tts-core.js'
+import { loadTtsConfig, synthesize, toMp3, splitForSpeech, kalaTts } from '../tts-core.js'
 import { getConfigKey, required } from '../server-config.js'
 import { dbConfig } from '../server-db.js'
 
@@ -74,9 +74,10 @@ async function saveAudio(db, bucket, name, buf) {
   }
 }
 
-function send(res, buf, engine, cached = false) {
+function send(res, buf, engine, cached = false, credit = '') {
   res.setHeader('content-type', 'audio/mpeg')
   res.setHeader('X-TTS-Engine', cached ? `${engine}-cache` : engine)
+  if (credit) res.setHeader('X-TTS-Credit', credit)
   res.setHeader('Cache-Control', 'public, max-age=86400')
   return res.status(200).send(buf)
 }
@@ -100,6 +101,10 @@ export default async function handler(req, res) {
       models: state.models,
       engines: { gemini: state.models },
       strictGemini: state.strict,
+      fallback: state.cfg.fallback ? {
+        articleEnabled: state.cfg.fallback.articleEnabled === true,
+        speaker: state.cfg.fallback.speaker || null
+      } : null,
       voices: state.voices,
       moods: state.moods,
       speeds: state.cfg.speeds || [],
@@ -131,7 +136,7 @@ export default async function handler(req, res) {
   const modelsText = state.models.join(',')
   const key = cacheKey(limited, voice, mood, modelsText)
   const hit = cache.get(key)
-  if (hit && Date.now() - hit.at < CACHE_TTL) return send(res, hit.buf, hit.engine, true)
+  if (hit && Date.now() - hit.at < CACHE_TTL) return send(res, hit.buf, hit.engine, true, hit.credit)
 
   const name = `tts/${createHash('sha256').update([limited, voice, mood, modelsText].join('|')).digest('hex')}.mp3`
   const db = dbConfig(env)
@@ -142,24 +147,47 @@ export default async function handler(req, res) {
   }
 
   let audio
+  let geminiError = ''
   try {
     const synthesized = await synthesize(limited, voice, mood, env, state.cfg, { strictGemini: state.strict })
     const mp3 = synthesized.mime !== 'audio/mpeg'
       ? toMp3(synthesized.buf, synthesized.mime, state.mp3Bitrate)
       : synthesized
-    audio = { ...synthesized, ...mp3, mime: 'audio/mpeg' }
+    audio = { ...synthesized, ...mp3, mime: 'audio/mpeg', credit: '' }
   } catch (e) {
-    // Edge/browser fallback छैन — quota सकिएमा क्लाइएन्टले कन्फिग-आधारित सन्देश देखाउँछ।
-    return res.status(502).json({ error: String(e.message || e).slice(0, 300) })
+    // बुलेटिन/सोसल कहिल्यै यो बाटोमा आउँदैन — योendpoint केवल article player हो।
+    geminiError = String(e.message || e).slice(0, 200)
+    const fb = state.cfg.fallback
+    if (fb?.articleEnabled !== true) {
+      return res.status(502).json({ error: geminiError })
+    }
+    try {
+      const parts = []
+      let engine = ''
+      let credit = ''
+      for (const chunk of splitForSpeech(limited, state.maxChars)) {
+        const k = await kalaTts(chunk, state.cfg)
+        const mp3 = toMp3(k.buf, k.mime, state.mp3Bitrate)
+        parts.push(mp3.buf)
+        engine = k.engine
+        credit = k.credit
+      }
+      if (!parts.length) throw new Error('empty article text')
+      audio = { buf: Buffer.concat(parts), mime: 'audio/mpeg', engine, credit }
+    } catch (fbErr) {
+      return res.status(502).json({
+        error: `${geminiError} | fallback: ${String(fbErr.message || fbErr).slice(0, 180)}`
+      })
+    }
   }
 
-  cache.set(key, { buf: audio.buf, engine: audio.engine, at: Date.now() })
+  cache.set(key, { buf: audio.buf, engine: audio.engine, credit: audio.credit || '', at: Date.now() })
   if (cache.size > 60) {
     const oldest = [...cache.entries()].sort((a, b) => a[1].at - b[1].at)[0]
     if (oldest) cache.delete(oldest[0])
   }
   await saveAudio(db, state.bucket, name, audio.buf)
-  return send(res, audio.buf, audio.engine)
+  return send(res, audio.buf, audio.engine, false, audio.credit || '')
 }
 
 export const config = { maxDuration: 60 }

@@ -1,9 +1,9 @@
 /**
  * WellNews — साझा TTS इन्जिन (server-side)
- * Gemini TTS (भावनात्मक नेपाली) नै सार्वजनिक बाटोहरूको लागि प्रयोग हुन्छ।
- * Edge केवल पुरानो डेटा/आन्तरिक प्रयोगका लागि कोडमा रहन्छ; प्रकाशन/वेब प्लेयरमा कहिल्यै झर्दैन।
- * app_config.tts.requireGeminiForDigest र requireGeminiForAllAudio ले Gemini मात्र अनिवार्य गर्छन्।
- * मोडेल सूची, आवाज, भावना, अक्षरसीमा र bitrate सबै Supabase app_config.tts बाट।
+ * Gemini TTS (भावनात्मक नेपाली) नै प्राथमिक आवाज हो।
+ * प्रकाशित बुलेटिन/सोसल अडियोमा Edge/कुनै fallback कहिल्यै प्रयोग हुँदैन (strict Gemini)।
+ * लेख/आर्टिकल प्लेयरमा मात्र कन्फिग-नियन्त्रित 'कला' Nepali VITS fallback चल्छ।
+ * सबै मोडेल, आवाज, भावना, सीमा, fallback URL/क्रेडिट Supabase app_config.tts बाट मात्र।
  */
 import pkg from 'msedge-tts'
 import lamejs from 'lamejs'
@@ -102,6 +102,65 @@ export async function geminiTts(text, voice = 'female', mood = 'anchor', apiKey,
     break
   }
   throw lastErr
+}
+
+/** कला — article audio मात्रको लागि Nepali VITS fallback (CC BY-SA, attribution config बाट) */
+export async function kalaTts(text, config = {}) {
+  const fb = required(config, 'fallback')
+  if (fb.articleEnabled !== true) throw new Error('kala fallback disabled')
+  const base = String(required(fb, 'baseUrl')).replace(/\/$/, '')
+  const path = String(required(fb, 'path'))
+  const signal = AbortSignal.timeout(Number(required(fb, 'timeoutMs')))
+  const speaker = String(required(fb, 'speaker'))
+  const data = [
+    String(text),
+    speaker,
+    Number(required(fb, 'lengthScale')),
+    Number(required(fb, 'noiseScale')),
+    Number(required(fb, 'noiseScaleW')),
+    String(required(fb, 'modelKey')),
+    Number(required(fb, 'questionRise')),
+    Number(required(fb, 'punctuationHold')),
+    required(fb, 'romanizedInput') === true
+  ]
+
+  const call = await fetch(`${base}${path}`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ data }),
+    signal
+  })
+  if (!call.ok) throw new Error(`kala call ${call.status}`)
+  const started = await call.json()
+  const eventId = String(started.event_id || '')
+  if (!eventId) throw new Error('kala event missing')
+
+  const stream = await fetch(`${base}${path}/${encodeURIComponent(eventId)}`, { signal })
+  if (!stream.ok) throw new Error(`kala stream ${stream.status}`)
+  const sse = await stream.text()
+  let file = null
+  for (const line of sse.split(/\r?\n/)) {
+    if (!line.startsWith('data: ')) continue
+    try {
+      const parsed = JSON.parse(line.slice(6))
+      if (Array.isArray(parsed) && parsed[0]?.url) { file = parsed[0]; break }
+    } catch { /* other gradio event */ }
+  }
+  const url = String(file?.url || '')
+  if (!url) throw new Error('kala audio url missing')
+  const audioUrl = /^https?:\/\//i.test(url)
+    ? url
+    : `${base}${url.startsWith('/') ? '' : '/'}${url}`
+  const r = await fetch(audioUrl, { signal })
+  if (!r.ok) throw new Error(`kala audio ${r.status}`)
+  const buf = Buffer.from(await r.arrayBuffer())
+  if (buf.length < 1000) throw new Error('kala audio empty')
+  return {
+    buf,
+    mime: 'audio/wav',
+    engine: `kala-${speaker}`,
+    credit: String(required(fb, 'credit'))
+  }
 }
 
 function collect(stream) {

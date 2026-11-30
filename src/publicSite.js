@@ -488,6 +488,7 @@ async function speak(text, title, moodOverride) {
     toggle: '⏳'
   })
   setTranscript(`${title || cfg('tts.news')}। ${text}`, title)
+  let credit = ''
   try {
     const ck = audioCacheKey(text, voice, mood)
     let blob = audioCache.get(ck)
@@ -498,6 +499,7 @@ async function speak(text, title, moodOverride) {
         body: JSON.stringify({ text, voice, mood })
       })
       if (!res.ok) throw new Error('tts ' + res.status)
+      credit = res.headers.get('x-tts-credit') || ''
       blob = await res.blob()
       if (!blob || !blob.size) throw new Error('empty audio')
       if (audioCache.size > 20) audioCache.delete(audioCache.keys().next().value)
@@ -519,7 +521,7 @@ async function speak(text, title, moodOverride) {
       highlightTranscript(dur ? audioEl.currentTime / dur : 0)
     }
     audioEl.onerror = () => ttsUnavailable(title || cfg('tts.news'))
-    setBar({ sub: [label, voiceLabelText, cfg('tts.voice')].filter(Boolean).join(' · '), toggle: '⏸' })
+    setBar({ sub: [label, voiceLabelText, cfg('tts.voice'), credit].filter(Boolean).join(' · '), toggle: '⏸' })
     await audioEl.play()
   } catch {
     // Gemini उपलब्ध भएन → कन्फिग-आधारित सन्देश; Edge/ब्राउजर आवाज कहिल्यै होइन
