@@ -18,7 +18,7 @@ export default async function handler(req, res) {
     if (req.query?.details === '1' && record?.pageToken) {
       try {
         pageDetails = await graphRequest(
-          `${record.pageId}?fields=id,name,username,link,is_published,verification_status,followers_count,fan_count,category,country_code,about,description,website,emails,phone`,
+          `${record.pageId}?fields=id,name,username,link,is_published,verification_status,followers_count,fan_count,category,about,description,website,emails,phone`,
           record.pageToken
         )
       } catch (e) {
