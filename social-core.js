@@ -145,6 +145,8 @@ export async function queueDigestSocial({ env = process.env, digest = {}, log = 
 
 export function fbMessage(post, cfg) {
   const fixes = cfg?.captions?.spellingFixes || {}
+  // एकल समाचारको क्याप्शन पहिले नै पूरा बनिसकेको हुन्छ (शीर्षक/लिङ्क/आभार सहित)
+  if (post.kind === 'story') return tidyCaption(post.description, fixes)
   const footer = tidyCaption(required(cfg, 'captions.footer'), fixes)
   const title = tidyCaption(post.title, fixes)
   const body = tidyCaption(post.description, fixes)
@@ -156,10 +158,186 @@ export function fbMessage(post, cfg) {
   return tidyCaption(text, fixes)
 }
 
+/* ---------- एकल समाचार + फोटो ---------- */
+
+const BROWSER_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124 Safari/537.36'
+
+function absoluteUrl(value, base) {
+  try {
+    const u = new URL(String(value || '').replace(/&amp;/g, '&').trim(), base)
+    return /^https?:$/.test(u.protocol) ? u.toString() : ''
+  } catch { return '' }
+}
+
+async function downloadImage(url, imageCfg) {
+  const timeout = Number(required(imageCfg, 'timeoutMs'))
+  const minBytes = Number(required(imageCfg, 'minBytes'))
+  const maxBytes = Number(required(imageCfg, 'maxBytes'))
+  const r = await fetch(url, {
+    headers: { 'user-agent': BROWSER_UA, accept: 'image/*,*/*' },
+    redirect: 'follow', signal: AbortSignal.timeout(timeout)
+  })
+  if (!r.ok) throw new Error(`छवि HTTP ${r.status}`)
+  const type = String(r.headers.get('content-type') || '').split(';')[0].trim()
+  if (!type.startsWith('image/')) throw new Error('छवि प्रकार अमान्य')
+  const buffer = Buffer.from(await r.arrayBuffer())
+  if (buffer.length < minBytes) throw new Error('छवि धेरै सानो')
+  if (buffer.length > maxBytes) throw new Error('छवि धेरै ठूलो')
+  return { buffer, contentType: type === 'image/jpg' ? 'image/jpeg' : type }
+}
+
+/** समाचारको स्रोत पृष्ठबाट og:image/twitter:image निकाल्छ */
+async function findStoryImage(pageUrl, imageCfg, log = () => {}) {
+  const timeout = Number(required(imageCfg, 'timeoutMs'))
+  const r = await fetch(pageUrl, {
+    headers: { 'user-agent': BROWSER_UA, accept: 'text/html,application/xhtml+xml,*/*' },
+    redirect: 'follow', signal: AbortSignal.timeout(timeout)
+  })
+  if (!r.ok) throw new Error(`स्रोत HTTP ${r.status}`)
+  const html = (await r.text()).slice(0, 500_000)
+  const patterns = [
+    /<meta[^>]+property=["']og:image(?::url)?["'][^>]+content=["']([^"']+)["']/i,
+    /<meta[^>]+content=["']([^"']+)["'][^>]+property=["']og:image(?::url)?["']/i,
+    /<meta[^>]+name=["']twitter:image(?::src)?["'][^>]+content=["']([^"']+)["']/i,
+    /<meta[^>]+content=["']([^"']+)["'][^>]+name=["']twitter:image(?::src)?["']/i,
+    /<link[^>]+rel=["']image_src["'][^>]+href=["']([^"']+)["']/i
+  ]
+  let src = ''
+  for (const re of patterns) {
+    const m = html.match(re)
+    if (m?.[1]) { src = absoluteUrl(m[1], pageUrl); if (src) break }
+  }
+  if (!src) {
+    for (const m of html.matchAll(/<img[^>]+src=["']([^"']+)["']/gi)) {
+      const cand = absoluteUrl(m[1], pageUrl)
+      if (cand && !/\.(svg|gif)(\?|$)/i.test(cand)) { src = cand; break }
+    }
+  }
+  if (!src) throw new Error('स्रोतमा छवि भेटिएन')
+  log(`छवि भेटियो: ${src.slice(0, 100)}`)
+  return src
+}
+
+function storyMessage(story, cfg, sCfg) {
+  const fixes = cfg?.captions?.spellingFixes || {}
+  const max = Number(sCfg.maxDescription) || 220
+  const title = tidyCaption(story.title, fixes)
+  const description = tidyCaption(String(story.description || '').replace(/\s+/g, ' ').slice(0, max), fixes)
+  const siteUrl = String(required(cfg, 'siteUrl'))
+  const credit = String(sCfg.photoCredit || '').replace('{source}', String(story.source || ''))
+  const text = String(required(sCfg, 'caption'))
+    .replace(/\{title\}/g, title)
+    .replace(/\{description\}/g, description)
+    .replace(/\{link\}/g, String(story.url || ''))
+    .replace(/\{siteUrl\}/g, siteUrl)
+    .replace(/\{hashtags\}/g, String(sCfg.hashtags || ''))
+  return tidyCaption(credit ? `${text}\n${credit}` : text, fixes)
+}
+
+/** एकल समाचारलाई फोटोसहितको पोस्टका रूपमा queue गर्छ */
+export async function queueStorySocial({ env = process.env, story = {}, log = () => {} } = {}) {
+  if (!story?.id || !story.url) return { skipped: true, reason: 'समाचार id/url छैन' }
+  const cfg = await socialConfig(env)
+  const sCfg = await getConfigKey(env, 'socialStory')
+  if (!sCfg?.enabled) return { skipped: true, reason: 'socialStory बन्द छ' }
+  const platform = String(required(cfg, 'platform'))
+  const db = dbConfig(env)
+
+  const existing = await dbFetch(db, 'social_posts', {
+    query: `?select=id,status&digest_id=eq.${encodeURIComponent(story.id)}&platform=eq.${platform}&limit=1`
+  })
+  if (existing?.length) return { skipped: true, reason: 'यो समाचार पहिले नै queue भइसकेको छ', status: existing[0].status }
+
+  const imageUrl = await findStoryImage(story.url, required(sCfg, 'image'), log)
+  await downloadImage(imageUrl, required(sCfg, 'image')) // पोस्ट गर्नुअघि नै उपलब्धता जाँच
+
+  const fb = await facebookConfig(env)
+  const row = {
+    id: `${platform.slice(0, 2)}s${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`,
+    digest_id: story.id,
+    platform,
+    kind: 'story',
+    title: String(story.title || '').slice(0, 300),
+    description: storyMessage(story, cfg, sCfg),
+    image_url: imageUrl,
+    audio_url: '',
+    duration_seconds: 0,
+    status: fb.ready ? 'queued' : 'blocked',
+    attempts: 0,
+    next_attempt_at: nowIso(),
+    last_error: fb.ready ? null : 'फेसबुक टोकन छैन',
+    created_at: nowIso()
+  }
+  await dbFetch(db, 'social_posts', { method: 'POST', body: row, prefer: 'return=minimal' })
+  log(`${platform} story queue: ${row.status} (${story.title})`)
+  return { ok: true, status: row.status, id: row.id, imageUrl }
+}
+
+/** पछिल्लो प्रकाशित समाचारमध्ये एउटा छानी फोटोसहित queue गर्छ */
+export async function pickStorySocial({ env = process.env, force = false, log = () => {} } = {}) {
+  const cfg = await socialConfig(env)
+  const sCfg = await getConfigKey(env, 'socialStory')
+  if (!sCfg?.enabled) return { skipped: true, reason: 'socialStory बन्द छ' }
+  const platform = String(required(cfg, 'platform'))
+  const db = dbConfig(env)
+  const minHours = Number(sCfg.minHoursBetween) || 3
+
+  if (!force) {
+    const last = await dbFetch(db, 'social_posts', {
+      query: `?select=created_at&platform=eq.${platform}&kind=eq.story&order=created_at.desc&limit=1`
+    })
+    if (last?.length) {
+      const hours = (Date.now() - Date.parse(last[0].created_at)) / 3_600_000
+      if (Number.isFinite(hours) && hours < minHours) {
+        return { skipped: true, reason: `अघिल्लो स्टोरी पोस्ट ${hours.toFixed(1)} घण्टा अघि मात्र भयो` }
+      }
+    }
+  }
+
+  const stories = await dbFetch(db, 'stories', {
+    query: '?select=id,title,description,url,source,beat,published_at&stage=eq.5&order=published_at.desc&limit=12'
+  })
+  const done = await dbFetch(db, 'social_posts', {
+    query: `?select=digest_id&platform=eq.${platform}&kind=eq.story&limit=1000`
+  })
+  const posted = new Set((done || []).map(r => r.digest_id))
+
+  for (const story of (stories || []).slice(0, 8)) {
+    if (!story.url || posted.has(story.id)) continue
+    try {
+      const q = await queueStorySocial({ env, story, log })
+      if (q.ok) return { ...q, story }
+    } catch (e) {
+      log(`स्टोरी छनोट असफल (${story.id}): ${String(e.message || e).slice(0, 120)}`)
+    }
+  }
+  return { skipped: true, reason: 'छविसहितको उपयुक्त समाचार भेटिएन' }
+}
+
 /** सामान्य News Feed पोस्ट — Reels होइन। क्याप्शन/लिङ्क app_config बाट। */
 async function postToFacebook(env, post, cfg) {
   const { pageId, token } = await facebookConfig(env)
   const site = String(required(cfg, 'siteUrl'))
+
+  // एकल समाचार: फोटो अपलोड गरेर क्याप्शनसहित पोस्ट; फोटो असफल भए link पोस्टमा झर्छ
+  if (post.kind === 'story' && post.image_url) {
+    try {
+      const sCfg = await getConfigKey(env, 'socialStory')
+      const img = await downloadImage(post.image_url, required(sCfg, 'image'))
+      const fd = new FormData()
+      fd.append('access_token', token)
+      fd.append('caption', fbMessage(post, cfg))
+      fd.append('published', 'true')
+      fd.append('source', new Blob([img.buffer], { type: img.contentType }), 'story.jpg')
+      const r = await fetch(`https://graph.facebook.com/v27.0/${encodeURIComponent(pageId)}/photos`, {
+        method: 'POST', body: fd, signal: AbortSignal.timeout(60_000)
+      })
+      const j = await r.json()
+      const id = j?.post_id || j?.id
+      if (r.ok && id) return { id: String(id), mode: 'photo' }
+      throw new Error(j?.error?.message || `facebook photo: ${r.status}`)
+    } catch { /* फोटो नभए पनि लिङ्क पोस्ट जारी राख */ }
+  }
 
   // picture/name/description params चाहिँ domain ownership चाहिन्छ — केवल link + message पठाउँछौँ।
   const params = new URLSearchParams({

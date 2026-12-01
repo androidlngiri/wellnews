@@ -9,7 +9,7 @@ export default async function handler(req, res) {
     const record = await readTokenRecord(process.env)
     if (!record?.pageToken) return res.status(200).json({ ok: false, error: 'not connected' })
     const pageId = record.pageId
-    const fields = 'id,name,username,link,is_published,can_post,verification_status,followers_count,following_count,category,country_code,about,description,website,emails,phone'
+    const fields = 'id,name,username,link,is_published,verification_status,followers_count,fan_count,category,about,description,website,emails,phone'
     const page = await graphRequest(`${pageId}?fields=${encodeURIComponent(fields)}`, record.pageToken)
     let feed = null
     try {
