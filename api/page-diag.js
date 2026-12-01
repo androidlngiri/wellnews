@@ -20,7 +20,7 @@ export default async function handler(req, res) {
       'general_manager', 'is_permanently_closed', 'is_community_page',
       'is_messenger_platform_bot', 'blocked', 'can_post', 'can_manage_jobs',
       'restriction_reason', 'unread_message_count', 'engagement',
-      'talking_about_count', 'wan_privacy_setting', 'is_verified'
+      'talking_about_count', 'is_verified'
     ]
     let page = null
     try {
