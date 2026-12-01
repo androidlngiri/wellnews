@@ -231,7 +231,9 @@ function storyMessage(story, cfg, sCfg) {
     .replace(/\{link\}/g, String(story.url || ''))
     .replace(/\{siteUrl\}/g, siteUrl)
     .replace(/\{hashtags\}/g, String(sCfg.hashtags || ''))
-  return tidyCaption(credit ? `${text}\n${credit}` : text, fixes)
+  // विवरण खाली भए blank लाइन थुप्रिन नदिन
+  const clean = (credit ? `${text}\n${credit}` : text).replace(/\n{3,}/g, '\n\n')
+  return tidyCaption(clean, fixes)
 }
 
 /** एकल समाचारलाई फोटोसहितको पोस्टका रूपमा queue गर्छ */
@@ -281,6 +283,12 @@ export async function pickStorySocial({ env = process.env, force = false, log = 
   const platform = String(required(cfg, 'platform'))
   const db = dbConfig(env)
   const minHours = Number(sCfg.minHoursBetween) || 3
+
+  // शान्त समयमा नयाँ स्टोरी queue नगर्नु — बिहान पुरानो समाचार पोस्ट हुनबाट जोगाउँछ
+  const quiet = quietWindow(cfg)
+  if (quiet.active && !force) {
+    return { skipped: true, reason: `शान्त समय ${quiet.start}–${quiet.end} (${quiet.timeZone})` }
+  }
 
   if (!force) {
     const last = await dbFetch(db, 'social_posts', {
