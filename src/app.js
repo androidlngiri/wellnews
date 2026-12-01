@@ -6,6 +6,7 @@ import { generateDraft } from './llm.js'
 import { togglePilot, pilotTick, pilotState, clearPilotLog, initPilot } from './autopilot.js'
 import { renderPublishView, mountPublishView } from './publish.js'
 import { renderFacebookView, mountFacebookView } from './facebook.js'
+import { renderAgentChatView, mountAgentChatView } from './agentChat.js'
 import { getUser, hasSupabase, initAuthUI } from './auth.js'
 import { supabase } from './supabase.js'
 import { nepaliDigits, nepaliDateFull, nepaliDateShort, nepaliClock } from './nepali-date.js'
@@ -698,7 +699,8 @@ const renderers = {
   board: renderBoard,
   news: renderNewsView,
   publish: renderPublishView,
-  facebook: renderFacebookView
+  facebook: renderFacebookView,
+  agentchat: renderAgentChatView
 }
 
 const afterRender = {
@@ -742,7 +744,8 @@ const afterRender = {
     if (mount) mountNewsPanel(mount)
   },
   publish: () => { mountPublishView() },
-  facebook: () => { mountFacebookView() }
+  facebook: () => { mountFacebookView() },
+  agentchat: () => { mountAgentChatView() }
 }
 
 function switchView(v) {
@@ -841,6 +844,7 @@ function startAdminShell() {
     if (e.target.tagName === 'INPUT') return
     const map = { '1': 'overview', '2': 'org', '3': 'roster', '4': 'pipeline', '5': 'desks', '6': 'finance', '7': 'board', '8': 'news', '9': 'publish', '0': 'facebook' }
     if (map[e.key]) switchView(map[e.key])
+    if (e.key.toLowerCase() === 'a' && e.altKey) switchView('agentchat')
     if (e.key === 'Escape') closeDrawer()
   })
 }
