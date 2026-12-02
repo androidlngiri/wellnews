@@ -104,7 +104,12 @@ async function callProvider(cfg, system, prompt, temperature, maxTokens) {
       body: JSON.stringify({
         systemInstruction: { parts: [{ text: system }] },
         contents: [{ role: 'user', parts: [{ text: prompt }] }],
-        generationConfig: { temperature, maxOutputTokens: maxTokens }
+        generationConfig: {
+          temperature,
+          maxOutputTokens: maxTokens,
+          // Gemini 3.x मा सोचाइले टोकन खर्च गरेर लेख काटिने समस्या रोक्न
+          ...(/^gemini-3/i.test(cfg.model) ? { thinkingConfig: { thinkingBudget: 0 } } : {})
+        }
       })
     })
     const j = await r.json().catch(() => ({}))
