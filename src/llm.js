@@ -40,9 +40,18 @@ export async function llmStatus(force = false) {
 
 /* ---------- Prompts (config ले भर्छ; कोडमा कुनै persona/prompt छैन) ---------- */
 const getPrompts = () => CONFIG.prompts || {}
+
+/** app_config.nepaliNewsStyle — सबै एजेन्ट एउटै नेपाली समाचार भाषा निर्देशिका मानून् */
+function withStyle(system) {
+  const style = typeof CONFIG.nepaliNewsStyle === 'string' ? CONFIG.nepaliNewsStyle.trim() : ''
+  const base = String(system || '').trim()
+  if (!style) return base
+  return `${base}\n\n${style}`
+}
+
 function promptSystem(kind) {
   const v = getPrompts()[kind]?.system
-  return typeof v === 'string' ? v : ''
+  return typeof v === 'string' ? withStyle(v) : ''
 }
 function promptTemplate(kind, field) {
   const v = getPrompts()[kind]?.[field]

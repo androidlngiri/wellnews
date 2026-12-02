@@ -6,7 +6,7 @@
  * कन्फिग/प्रम्प्ट/लेबल Supabase app_config बाट मात्र लोड हुन्छ।
  */
 import { dbConfig, dbFetch } from './server-db.js'
-import { getConfigKey, loadFullConfig, required } from './server-config.js'
+import { getConfigKey, loadFullConfig, required, withNepaliStyle } from './server-config.js'
 import { llmChain } from './llm-core.js'
 import { generate, cleanNepali, hasLatin, renderPrompt } from './pipeline-core.js'
 import { synthesizeSpeech } from './tts-core.js'
@@ -56,7 +56,7 @@ async function bulletinScript(stories, kind, chain, cfg, log) {
 
   let raw
   try {
-    raw = await generate(chain, required(cfg, 'prompts.bulletin.system'), prompt, log)
+    raw = await generate(chain, withNepaliStyle(cfg, required(cfg, 'prompts.bulletin.system')), prompt, log)
   } catch (e) {
     log(`LLM अनुपलब्ध — समाचारबाटै बुलेटिन: ${String(e.message).slice(0, 90)}`)
     return validateScript(fallbackScript(stories, kind, cfg), stories, kind, cfg)
@@ -68,7 +68,7 @@ async function bulletinScript(stories, kind, chain, cfg, log) {
     try {
       const polishPrompt = String(required(cfg, 'digest.polishPrompt'))
         .replace('{script}', script)
-      raw = await generate(chain, required(cfg, 'prompts.bulletin.polish'), polishPrompt, log)
+      raw = await generate(chain, withNepaliStyle(cfg, required(cfg, 'prompts.bulletin.polish')), polishPrompt, log)
       script = cleanNepali(raw)
     } catch (e) {
       log(`नेपालीकरण असफल — fallback: ${String(e.message).slice(0, 90)}`)

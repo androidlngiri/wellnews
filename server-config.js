@@ -62,6 +62,14 @@ export async function getBeatConfig(env) {
   }
 }
 
+/** app_config.nepaliNewsStyle लाई system prompt मा जोड्छ — सबै एजेन्ट एउटै भाषा निर्देशिका मानून् */
+export function withNepaliStyle(config, system) {
+  const style = typeof config?.nepaliNewsStyle === 'string' ? config.nepaliNewsStyle.trim() : ''
+  const base = String(system || '').trim()
+  if (!style) return base
+  return `${base}\n\n${style}`
+}
+
 export function required(config, key, path = '') {
   // डटेड कुञ्जी (जस्तै 'digest.intro.evening') लाई पनि path बिना हल गर्छ।
   // path दिइएको भने पुरानो (उप-object) रूटलाई fallback को रूपमा राख्छ।

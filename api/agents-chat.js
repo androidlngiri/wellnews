@@ -2,7 +2,7 @@
 // सन्दर्भ वास्तविक agents/stories/activity_feed डेटाबाट बन्छ; prompt app_config.agentChat बाट आउँछ।
 import { authorised } from '../server-auth.js'
 import { dbConfig, dbFetch } from '../server-db.js'
-import { getConfigKey, required } from '../server-config.js'
+import { getConfigKey, required, withNepaliStyle } from '../server-config.js'
 import { callLlm } from '../llm-core.js'
 
 const MAX_QUESTION = 1200
@@ -67,7 +67,8 @@ export default async function handler(req, res) {
 
   try {
     const cfg = await getConfigKey(env, 'agentChat')
-    const system = String(required(cfg, 'system'))
+    const style = await getConfigKey(env, 'nepaliNewsStyle').catch(() => '')
+    const system = withNepaliStyle({ nepaliNewsStyle: style }, String(required(cfg, 'system')))
     const template = String(required(cfg, 'prompt'))
     const db = dbConfig(env)
     const stages = await getConfigKey(env, 'stages').catch(() => [])

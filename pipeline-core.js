@@ -5,7 +5,7 @@
  */
 
 import { dbConfig, dbFetch } from './server-db.js'
-import { getFeeds, getConfigKey, getBeatConfig, loadFullConfig, required } from './server-config.js'
+import { getFeeds, getConfigKey, getBeatConfig, loadFullConfig, required, withNepaliStyle } from './server-config.js'
 import { pipelineLlmChain, callChain } from './llm-core.js'
 
 export { dbConfig, dbFetch } from './server-db.js'
@@ -170,13 +170,13 @@ async function writeArticle(article, chain, config, fixes, rules, log) {
     beat: detectBeat(article.title + ' ' + article.description, rules)
   })
 
-  let raw = await generate(chain, required(config, 'prompts.write.system'), prompt, log)
+  let raw = await generate(chain, withNepaliStyle(config, required(config, 'prompts.write.system')), prompt, log)
   let parsed = splitTitleBody(raw, fixes)
 
   if (hasLatin(parsed.title) || hasLatin(parsed.body)) {
     log('अंग्रेजी अंश भेटियो — नेपालीकरण पास')
     raw = await generate(
-      chain, required(config, 'prompts.polish.system'),
+      chain, withNepaliStyle(config, required(config, 'prompts.polish.system')),
       renderPrompt(required(config, 'prompts.polish.user'), { title: parsed.title, draft: parsed.body }), log
     )
     parsed = splitTitleBody(raw, fixes)
